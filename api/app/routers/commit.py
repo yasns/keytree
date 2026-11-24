@@ -1,9 +1,11 @@
+from collections import Counter
 from datetime import UTC, datetime
 from typing import NamedTuple, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy.exc import IntegrityError
 from tsgauth.fastapi import JWTBearerClaims
 
 from app.authz import claim_roles, require_writable
@@ -126,6 +128,7 @@ def _build_key_children(
     """None means the key this changeset produces; alias absent from map means cleared."""
     by_mode = {key.mode_id: key for key in keys}
     by_namespace = {key.namespace_id: key for key in keys}
+    keys_per_namespace = Counter(key.namespace_id for key in keys)
     children: list[KeyChild] = []
     for row in rows:
         if row.edit.proposed_children is None:
@@ -141,6 +144,12 @@ def _build_key_children(
                     raise HTTPException(
                         status_code=400,
                         detail=f"no key to fill '{alias}' on {parent_key.label}",
+                    )
+                if keys_per_namespace[child_namespace_id] > 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"ambiguous '{alias}' on {parent_key.label}: several of its "
+                        "modes are staged, commit them separately",
                     )
                 child_key_id, resolved_child_namespace_id = child_key.id, child_namespace_id
             else:
@@ -480,7 +489,12 @@ async def commit_changeset(
 
     keys = _build_keys(rows, changeset)
     session.add_all(keys)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as e:
+        raise HTTPException(
+            status_code=409, detail="a version was committed concurrently, retry"
+        ) from e
 
     child_namespace_of: dict[tuple[int, str], int] = {}
     if none_aliases:

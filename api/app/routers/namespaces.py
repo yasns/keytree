@@ -3,7 +3,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, load_only
 from tsgauth.fastapi import JWTBearerClaims
 
 from app.db.base import SessionDep
@@ -122,7 +122,13 @@ async def _namespace_detail_or_404(
         row[0].archived_by: row[2] for row in mode_rows if row[0].archived_by is not None
     }
 
-    keys = list(await session.scalars(select(Key).where(Key.mode_id.in_([m.id for m in modes]))))
+    keys = list(
+        await session.scalars(
+            select(Key)
+            .options(load_only(Key.mode_id, Key.version, Key.decommissioned_at))
+            .where(Key.mode_id.in_([m.id for m in modes]))
+        )
+    )
 
     return _build_namespace_detail(namespace, subsystem_name, modes, keys, display_names)
 

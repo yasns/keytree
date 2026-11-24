@@ -547,6 +547,7 @@ async def stage_edits(
             )
         )
 
+    await _delete_orphan_modes(cern_login, session)
     await session.commit()
     return await changeset_out(changeset, session)
 

@@ -17,7 +17,7 @@ def send(to: list[str], subject: str, html: str) -> None:
     msg["Subject"] = subject
     msg.set_content("This email requires an HTML-capable client to view.")
     msg.add_alternative(html, subtype="html")
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port) as smtp:
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30) as smtp:
         smtp.send_message(msg)
 
 

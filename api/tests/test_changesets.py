@@ -489,17 +489,13 @@ def test_restaging_a_fresh_fork_back_to_its_source_leaves_nothing_pending(
             )
 
         async with session_factory() as session:
-            target_mode_id = await session.scalar(
+            return await session.scalar(
                 select(Mode.id).where(
                     Mode.namespace_id == namespace_id, Mode.name == "fork_noop_target"
                 )
             )
-            return await session.scalar(
-                select(StagedEdit.id).where(StagedEdit.mode_id == target_mode_id)
-            )
 
-    remaining_edit_id = asyncio.run(run())
-    assert remaining_edit_id is None
+    assert asyncio.run(run()) is None
 
 
 def test_conflicts_ignores_an_old_base_and_flags_a_taken_version():
@@ -619,6 +615,26 @@ def test_build_key_children_raises_when_none_has_no_target():
             rows,
             keys=[parent_key],
             child_namespace_of={},
+            namespace_of_key={},
+        )
+
+    assert exc_info.value.status_code == 400
+
+
+def test_build_key_children_raises_when_none_matches_two_staged_modes():
+    parent_key = Key(id=100, mode_id=1, namespace_id=11, version=2, label="cms_run/conf/default/v2")
+    child_a = Key(id=101, mode_id=2, namespace_id=20, version=1, label="cms_run/clock/a/v1")
+    child_b = Key(id=102, mode_id=3, namespace_id=20, version=1, label="cms_run/clock/b/v1")
+    edit = StagedEdit(
+        id=1, changeset_id=7, mode_id=1, base_key_id=5, proposed_children={"clock_source": None}
+    )
+    rows = [_CommitRow(edit, "cms_run", "conf", "default", None, 11, 1, 1, None)]
+
+    with pytest.raises(HTTPException) as exc_info:
+        _ = _build_key_children(
+            rows,
+            keys=[parent_key, child_a, child_b],
+            child_namespace_of={(11, "clock_source"): 20},
             namespace_of_key={},
         )
 
