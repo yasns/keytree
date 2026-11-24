@@ -207,9 +207,9 @@ def _build_changeset(
 
 async def open_changeset(cern_login: str, session: SessionDep) -> Changeset | None:
     return await session.scalar(
-        select(Changeset).where(
-            Changeset.created_by == cern_login, Changeset.committed_at.is_(None)
-        )
+        select(Changeset)
+        .where(Changeset.created_by == cern_login, Changeset.committed_at.is_(None))
+        .with_for_update()
     )
 
 

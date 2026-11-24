@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import (
@@ -37,6 +38,7 @@ from app.routers.staging import (
     _resolve_bases,
     discard_edit,
     fork_mode,
+    open_changeset,
     stage_edits,
 )
 from app.routers.user import upsert_app_user
@@ -231,11 +233,11 @@ def test_get_or_create_open_changeset_is_race_safe(
             setup.add(AppUser(cern_login="racer", display_name="Racer"))
             await setup.commit()
 
-        async with session_factory() as session_a, session_factory() as session_b:
-            changeset_a, changeset_b = await asyncio.gather(
-                _get_or_create_open_changeset("racer", session_a),
-                _get_or_create_open_changeset("racer", session_b),
-            )
+        async def request() -> int:
+            async with session_factory() as session:
+                return (await _get_or_create_open_changeset("racer", session)).id
+
+        id_a, id_b = await asyncio.gather(request(), request())
 
         async with session_factory() as session:
             open_ids = (
@@ -245,11 +247,31 @@ def test_get_or_create_open_changeset_is_race_safe(
                     )
                 )
             ).all()
-        return changeset_a.id, changeset_b.id, list(open_ids)
+        return id_a, id_b, list(open_ids)
 
     id_a, id_b, open_ids = asyncio.run(run())
     assert id_a == id_b
     assert open_ids == [id_a]
+
+
+@pytest.mark.db
+def test_open_changeset_blocks_a_concurrent_writer_until_released(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    async def run() -> None:
+        async with session_factory() as setup:
+            setup.add(AppUser(cern_login="locker", display_name="Locker"))
+            await setup.commit()
+            await _get_or_create_open_changeset("locker", setup)
+            await setup.commit()
+
+        async with session_factory() as holder, session_factory() as waiter:
+            assert await open_changeset("locker", holder) is not None
+            await waiter.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            with pytest.raises(OperationalError):
+                await open_changeset("locker", waiter)
+
+    asyncio.run(run())
 
 
 async def _forked_mode(
