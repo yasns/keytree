@@ -37,11 +37,19 @@ secret_detection:
 test-api:
   stage: test
   image: $UV_IMAGE
+  services:
+    - name: registry.cern.ch/docker.io/library/postgres:17
+      alias: postgres
+      variables:
+        POSTGRES_USER: keytree
+        POSTGRES_PASSWORD: keytree
+        POSTGRES_DB: keytree
   variables:
     ENVIRONMENT: test
     GIT_SHA: $CI_COMMIT_SHA
+    POSTGRES_TEST_URL: postgresql+psycopg://keytree:keytree@postgres:5432/keytree
   script:
-    - uv run --project api pytest api/tests -v -m "not docker"  # Skip DinD tests in CI
+    - uv run --project api pytest api/tests -v
 
 test-web:
   stage: test

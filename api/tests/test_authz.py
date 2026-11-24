@@ -13,7 +13,7 @@ def _claims(roles: list[str]) -> dict[str, object]:
     return {"resource_access": {"keytree": {"roles": roles}}}
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_writable_subsystems_resolves_the_grant_matrix(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -24,7 +24,7 @@ def test_writable_subsystems_resolves_the_grant_matrix(
     assert asyncio.run(run()) == {"ugt"}
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_writable_subsystems_is_empty_for_an_unseeded_role_name(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -35,7 +35,7 @@ def test_writable_subsystems_is_empty_for_an_unseeded_role_name(
     assert asyncio.run(run()) == set()
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_writable_subsystems_short_circuits_on_no_roles(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -46,7 +46,7 @@ def test_writable_subsystems_short_circuits_on_no_roles(
     assert asyncio.run(run()) == set()
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_require_writable_raises_403_outside_the_grant(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -59,7 +59,7 @@ def test_require_writable_raises_403_outside_the_grant(
     assert exc_info.value.status_code == 403
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_require_writable_passes_inside_the_grant(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -70,7 +70,7 @@ def test_require_writable_passes_inside_the_grant(
     asyncio.run(run())  # doesn't raise
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_subsystems_of_modes_resolves_a_seeded_mode(
     session_factory: async_sessionmaker[AsyncSession],
 ):

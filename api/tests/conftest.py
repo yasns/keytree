@@ -1,10 +1,11 @@
 import os
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import NullPool, create_engine, text
+from sqlalchemy import NullPool, create_engine, make_url, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 
@@ -24,39 +25,46 @@ def alembic_config():
 
 
 @pytest.fixture(scope="session")
-def postgres(alembic_config):
-    """Migrated via `alembic upgrade heads`, to preserve grants."""
-    with PostgresContainer(
-        POSTGRES_IMAGE,
-        username="keytree",
-        password="keytree",
-        dbname="keytree",
-        driver="psycopg",
-    ) as container:
-        url = container.get_connection_url()
+def postgres_url(alembic_config):
+    """Migrated via `alembic upgrade heads`, to preserve grants.
+
+    POSTGRES_TEST_URL (CI) must be an empty, throwaway database: roles are created in it.
+    Without it, a testcontainer is started.
+    """
+    with ExitStack() as stack:
+        url = (
+            os.environ.get("POSTGRES_TEST_URL")
+            or stack.enter_context(
+                PostgresContainer(
+                    POSTGRES_IMAGE,
+                    username="keytree",
+                    password="keytree",
+                    dbname="keytree",
+                    driver="psycopg",
+                )
+            ).get_connection_url()
+        )
         with create_engine(url).begin() as conn:
             conn.execute(text("CREATE ROLE keytree_app NOLOGIN"))
         alembic_config.set_main_option("sqlalchemy.url", url)
         command.upgrade(alembic_config, "heads")
-        yield container
+        yield url
 
 
 @pytest.fixture(scope="session")
-def engine(postgres):
+def engine(postgres_url):
     """Sync, connects as owner: migrations need it."""
-    engine = create_engine(postgres.get_connection_url())
+    engine = create_engine(postgres_url)
     yield engine
     engine.dispose()
 
 
 @pytest.fixture(scope="session")
-def app_engine(postgres, engine):
+def app_engine(postgres_url, engine):
     """App role only, minimum grants the API needs."""
     with engine.begin() as conn:
         conn.execute(text(f"CREATE USER {APP_USER} PASSWORD '{APP_PASSWORD}' IN ROLE keytree_app"))
-    url = postgres.get_connection_url().replace(
-        f"{postgres.username}:{postgres.password}@", f"{APP_USER}:{APP_PASSWORD}@"
-    )
+    url = make_url(postgres_url).set(username=APP_USER, password=APP_PASSWORD)
     engine = create_engine(url)
     yield engine
     engine.dispose()

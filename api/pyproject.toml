@@ -37,4 +37,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["docker: requires a docker daemon (testcontainers)"]
+markers = ["db: requires a database (testcontainers, or POSTGRES_TEST_URL)"]

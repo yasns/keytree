@@ -39,7 +39,7 @@ async def _seeded_mode(
         return mode.id
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_toggle_archival_stages_then_cancels_on_a_second_click(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -63,7 +63,7 @@ def test_toggle_archival_stages_then_cancels_on_a_second_click(
     assert archivals_after_cancel == []
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_committing_a_staged_archival_updates_the_mode(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -102,7 +102,7 @@ def test_committing_a_staged_archival_updates_the_mode(
     assert unarchived_at is None
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_discarding_an_open_changeset_clears_its_staged_archival(
     session_factory: async_sessionmaker[AsyncSession],
 ):

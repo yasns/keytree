@@ -252,7 +252,7 @@ async def _mode_id(
         return mode_id
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_toggle_decommission_stages_then_cancels_on_a_second_click(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -282,7 +282,7 @@ def test_toggle_decommission_stages_then_cancels_on_a_second_click(
     assert decommissions_after_cancel == []
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_committing_a_staged_decommission_updates_the_key(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -333,7 +333,7 @@ def test_committing_a_staged_decommission_updates_the_key(
     assert recommissioned_at is None
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_discarding_an_open_changeset_clears_its_staged_decommission(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -364,7 +364,7 @@ def test_discarding_an_open_changeset_clears_its_staged_decommission(
     assert asyncio.run(run()) == 0
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_staging_rejects_decommissioned_base_and_child_keys(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -460,7 +460,7 @@ def test_staging_rejects_decommissioned_base_and_child_keys(
     assert asyncio.run(run()) == (400, 400)
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_staging_rejects_archived_mode_edits(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -544,7 +544,7 @@ def test_staging_rejects_archived_mode_edits(
     assert asyncio.run(run()) == (400, 400)
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_retired_descendants_finds_a_grandchild_by_either_cause(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -578,7 +578,7 @@ def test_retired_descendants_finds_a_grandchild_by_either_cause(
     }
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_search_keys_matches_label_and_excludes_external(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -609,7 +609,7 @@ def test_search_keys_matches_label_and_excludes_external(
     assert excluded == []
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_search_keys_label_with_a_version_bypasses_the_tip_filter(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -643,7 +643,7 @@ def test_search_keys_label_with_a_version_bypasses_the_tip_filter(
     assert pasted_old == ["ugt/l1_menu/search_version_mode/v1"]
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_search_keys_payload_excludes_external_and_only_the_tip_version(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -681,7 +681,7 @@ def test_search_keys_payload_excludes_external_and_only_the_tip_version(
     assert labels == ["ugt/l1_menu/search_payload_mode/v2"]
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_restaging_the_original_payload_undoes_the_staged_edit(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -715,7 +715,7 @@ def test_restaging_the_original_payload_undoes_the_staged_edit(
     assert asyncio.run(run()) == []
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_staging_rejects_a_child_whose_mode_is_archived(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -772,7 +772,7 @@ def test_staging_rejects_a_child_whose_mode_is_archived(
     assert asyncio.run(run()) == (400, 400)
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_toggle_archival_rejects_a_mode_still_referenced_by_staged_edits(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -856,7 +856,7 @@ def test_toggle_archival_rejects_a_mode_still_referenced_by_staged_edits(
     assert asyncio.run(run()) == (400, 400)
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -902,7 +902,7 @@ def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
     assert asyncio.run(run()) == 400
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_staged_unretirement_lets_a_reference_be_staged_again(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -962,7 +962,7 @@ def test_staged_unretirement_lets_a_reference_be_staged_again(
     assert asyncio.run(run()) == (1, 1)
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_fork_and_copy_guard_children_but_allow_an_archived_source(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -1062,7 +1062,7 @@ def _flatten(node: AggregateOut, prefix: str = "") -> dict[str, tuple[str | None
     return flat
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_aggregate_nests_every_seeded_payload_under_the_root(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -1087,7 +1087,7 @@ def test_aggregate_nests_every_seeded_payload_under_the_root(
     assert flat["l1_trg_rs/spare_ugt_rs/rs_mp7"] == ("ugt/rs_mp7/default/v1", "yaml")
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_aggregate_emits_an_emptied_alias_as_a_null_node(
     session_factory: async_sessionmaker[AsyncSession],
 ):

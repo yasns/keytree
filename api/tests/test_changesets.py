@@ -222,7 +222,7 @@ def test_conflicts_is_empty_for_a_fresh_mode():
     assert _conflicts([_fresh_mode_row()]) == []
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_get_or_create_open_changeset_is_race_safe(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -286,7 +286,7 @@ async def _forked_mode(
         return changeset.id, mode.id
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_discard_edit_removes_only_that_edit_and_its_orphan_fork(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -348,7 +348,7 @@ def test_discard_edit_removes_only_that_edit_and_its_orphan_fork(
     assert other_edit_remains
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_resolve_bases_restages_onto_a_forked_modes_own_edit(
     session_factory: async_sessionmaker[AsyncSession],
 ):
@@ -381,7 +381,7 @@ def test_resolve_bases_restages_onto_a_forked_modes_own_edit(
     assert base.copied_from_key_id is None
 
 
-@pytest.mark.docker
+@pytest.mark.db
 def test_restaging_a_fresh_fork_back_to_its_source_leaves_nothing_pending(
     session_factory: async_sessionmaker[AsyncSession],
 ):

@@ -9,7 +9,7 @@ from sqlalchemy.exc import ProgrammingError
 
 import migrations.seed as seed_module
 
-pytestmark = pytest.mark.docker
+pytestmark = pytest.mark.db
 
 
 class ProbeRow(TypedDict):
@@ -55,14 +55,14 @@ def test_seed_inserts_then_upserts(engine, monkeypatch):
         )
         monkeypatch.setattr(seed_module.op, "get_bind", lambda: conn)
 
-        seed_module.seed("probe", rows, key=["slug"])
+        seed_module.upsert("probe", rows, key=["slug"])
         assert conn.execute(text("SELECT count(*) FROM probe")).scalar() == 2
 
-        seed_module.seed("probe", rows, key=["slug"])  # idempotent
+        seed_module.upsert("probe", rows, key=["slug"])  # idempotent
         assert conn.execute(text("SELECT count(*) FROM probe")).scalar() == 2
 
         renamed: list[ProbeRow] = [{"slug": "cms", "display_name": "RENAMED", "meta": None}]
-        seed_module.seed("probe", renamed, key=["slug"])
+        seed_module.upsert("probe", renamed, key=["slug"])
         assert conn.execute(text("SELECT count(*) FROM probe")).scalar() == 2
         assert (
             conn.execute(text("SELECT display_name FROM probe WHERE slug = 'cms'")).scalar()
