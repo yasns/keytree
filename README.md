@@ -1,86 +1,75 @@
 # Keytree
-**The CMS L1T+HLT configuration database editor for the Phase-2 upgrade.** Built on PostgreSQL, FastAPI, and Vue 3.
+**The CMS L1T configuration database editor for the Phase-2 upgrade.**
 
-## First time setup
+## Setup
 
 > Requires [uv](https://docs.astral.sh/uv/getting-started/installation/), Node, and Docker.
 
-Set up the API first:
+Install the dependencies, create `api/.env`, start the database and run the migrations:
 ```bash
-cd api
-uv sync
-cp .env.example .env  # fill in the required environment variables, remember POSTGRES_PASSWORD
+make setup
 ```
 
-Then run the database server:
-```bash
-docker compose up -d db
-```
-Connect as the owner, create the app privilege bundle:
-```bash
-docker compose exec db psql -U keytree -d keytree -c "CREATE ROLE keytree_app NOLOGIN"
-```
+Then fill in `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` in `api/.env`.
 
-Then create the API's login, assigning it the app role:
+`OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` come from a client registered in the CERN Application Portal. Write access requires one of that client's `keytree_*` roles (e.g. `keytree_ugt_expert`, or `keytree_superuser` for every subsystem). The roles map to subsystems in [api/migrations/versions/data_seed_demo_roles.py](api/migrations/versions/data_seed_demo_roles.py).
+
+## Running
+
 ```bash
-docker compose exec db psql -U keytree -d keytree \
-  -c "CREATE USER keytree_api PASSWORD '...' IN ROLE keytree_app"
+make up
 ```
 
-Run the migrations:
+Then: <http://localhost:5173/> for the app, <http://localhost:5173/api/docs> for the Swagger API docs, and <http://localhost:8025/> (Mailpit) for the commit notification emails.
+
+## Development
+
+### Tests
+
+The database tests (marked `db`; skip them with `-m "not db"`) use an ephemeral `postgres` via testcontainers, so Docker must be running.
 ```bash
-POSTGRES_USER=keytree POSTGRES_PASSWORD=keytree uv run alembic upgrade heads
+make test
 ```
 
-The API connects as `keytree_api`, which only holds lowest-privilege grants. The role is needed again after any `docker compose down -v`.
+### Before pushing
 
-Install the frontend dependencies for editor tooling:
+Run what CI runs:
 ```bash
-cd web
-npm install
+make check
 ```
 
-### Run the whole stack
+### Frontend API types
+
+After changing an API route or schema, regenerate them with the API running:
 ```bash
-docker compose up -d
-```
-Then: <http://localhost:5173/> for the app, <http://localhost:5173/api/docs> for the Swagger API docs.
-
-
-## Tests
-The database fixtures use an ephemeral `postgres` via testcontainers.
-
-```bash
-cd api && uv run pytest tests
-```
-
-```bash
-cd web && npm run test:unit
-```
-
-## Regenerate frontend API types
-Run this after changing any API route or schema. With the API running:
-```bash
-cd web && npm run gen:api-types
+make types
 ```
 
 ## Database
 
-There are two independent migration branches:
-1. `schema` defines the data structure and the grants. 
+On a fresh volume, `api/initdb.sql` creates the `keytree_app` privilege bundle and the API's lowest-privilege login, `keytree_api` (password `keytree_api`). Migrations run as the owner, `keytree` (password `keytree`).
+
+### Migrations
+
+There are two migration branches:
+1. `schema` defines the data structure and the grants.
 2. `data` seeds catalog rows (subsystems, namespaces, ...) as they're added.
 
-Note that `data` depends on `schema`, so data should never apply before the tables it needs. Here are some examples:
+The branches are unordered, so a data revision that seeds a table must declare `depends_on` against the schema revision that creates it.
 
+Apply both branches:
+```bash
+make migrate
+```
+
+Other examples, from `api/`:
 ```bash
 uv run alembic revision -m "add namespace table" --head=schema@head # schema definition
 uv run alembic revision -m "seed cms subsystems" --head=data@head   # catalog rows
-uv run alembic upgrade heads                                        # apply both
 uv run alembic heads                                                # where the branches end
-uv run alembic downgrade schema@-1                                  # one branch only
+POSTGRES_USER=keytree POSTGRES_PASSWORD=keytree \
+  uv run alembic downgrade schema@-1                                # one branch only
 ```
-
-The branches are otherwise unordered, so a data revision that seeds a table must declare `depends_on` against the schema revision that creates it, if need be. Nothing else enforces that order.
 
 ### Grants
 
@@ -89,10 +78,12 @@ Every revision that creates a table grants its own privileges. A table whose rev
 `keytree_app` is a `NOLOGIN` privilege bundle (role). Column-level grants should be assigned to it, to enable read/write access for the API, for example:
 ```sql
 GRANT SELECT ON namespace TO keytree_app;                -- read-only
-GRANT UPDATE (display_name) ON mode TO keytree_app;  -- if its mutable
+GRANT UPDATE (display_name) ON mode TO keytree_app;  -- if it's mutable
 ```
 
 ## Deployment
+
+Pushing to `main`, `dev` or `test` builds the images, runs the migrations and deploys to that environment.
 
 `POSTGRES_*` are environment-scoped CI variables, holding the `keytree_owner` credentials that `migrate-api` connects as. The running API connects separately, as `keytree_api`, via its own `POSTGRES_*` variables in the OKD secret.
 

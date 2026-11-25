@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     smtp_host: str = ""  # empty disables commit notification emails
     smtp_port: int = 25
-    smtp_from: str = "no-reply@keytree.app.cern.ch"
+    smtp_from: str = "keytree@cern.ch"
     app_base_url: str = "http://localhost:5173"
 
     @property
