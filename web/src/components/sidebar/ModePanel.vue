@@ -96,11 +96,16 @@
                     prepend-icon="mdi-information-outline"
                     @click="infoMode = row.mode"
                   ></v-list-item>
-                  <v-list-item
-                    :title="row.archived ? 'Unarchive Mode' : 'Archive Mode'"
-                    :prepend-icon="row.archived ? 'mdi-archive-off-outline' : 'mdi-archive-outline'"
-                    @click="toggleArchival(row.mode)"
-                  ></v-list-item>
+                  <DisabledTooltip :reason="readOnly ? readOnlyReason : undefined">
+                    <v-list-item
+                      :title="row.archived ? 'Unarchive Mode' : 'Archive Mode'"
+                      :prepend-icon="
+                        row.archived ? 'mdi-archive-off-outline' : 'mdi-archive-outline'
+                      "
+                      :disabled="readOnly"
+                      @click="toggleArchival(row.mode)"
+                    ></v-list-item>
+                  </DisabledTooltip>
                 </v-list>
               </v-menu>
             </template>
@@ -184,7 +189,9 @@ import { useNavStore } from '@/stores/nav'
 import { useChangesStore } from '@/stores/changes'
 import { useClearPending } from '@/composables/usePendingKey'
 import { useToggleArchival } from '@/composables/useModes'
+import { readOnlyReason, useReadOnly } from '@/composables/useReadOnly'
 import { goodTip, versionLabel } from '@/mode'
+import DisabledTooltip from '@/components/key/DisabledTooltip.vue'
 import type { components } from '@/api-types'
 
 type ModeOut = components['schemas']['ModeOut']
@@ -200,6 +207,7 @@ const filter = ref<'active' | 'archived' | 'all'>('active')
 const search = ref('')
 const detail = ref<NamespaceOut | undefined>(undefined)
 const infoMode = ref<ModeOut | undefined>(undefined)
+const readOnly = useReadOnly(() => detail.value?.subsystem_name ?? '')
 
 watch(
   () => nav.pendingNamespaceId,
