@@ -260,6 +260,7 @@ class StagedEdit(Base):
 
     __table_args__: tuple[SchemaItem, ...] = (
         ForeignKeyConstraint(["base_key_id", "mode_id"], ["key.id", "key.mode_id"], use_alter=True),
+        UniqueConstraint("changeset_id", "mode_id"),
         CheckConstraint(
             "validation_status IN ('skipped', 'passed', 'failed')", name="validation_status_enum"
         ),

@@ -29,6 +29,11 @@ depends_on: str | Sequence[str] | None = "schema_tables"
 
 MODE_NAME = "shepherd_demo"
 VERSIONS = ((1, "failed"), (2, "passed"))
+# version -> (fixture payload, comment) for the leaf keys
+LEAVES = {
+    1: ("invalid", "Mode for testing validation against ShepHerd JSON schemas"),
+    2: ("valid", "Add valid ShepHerd configuration"),
+}
 
 
 def _parents_children_first(edges: list[tuple[int, int, str]]) -> list[int]:
@@ -58,7 +63,10 @@ def upgrade() -> None:
     bind = op.get_bind()
 
     fx = load_fixture("shepherd")
-    changeset_id = insert_changeset(bind, "keytree_app", ["keytree_superuser"])
+    changesets = {
+        version: insert_changeset(bind, "keytree_app", ["keytree_superuser"])
+        for version, _ in VERSIONS
+    }
 
     yaml_namespaces = bind.execute(
         text("""
@@ -78,26 +86,19 @@ def upgrade() -> None:
             "keytree_app",
         )
 
-        for version, payload, comment, validation_status in (
-            (
-                1,
-                fx["invalid"],
-                "Mode for testing validation against ShepHerd JSON schemas",
-                "failed",
-            ),
-            (2, fx["valid"], "Add valid ShepHerd configuration", "passed"),
-        ):
+        for version, validation_status in VERSIONS:
+            fixture, comment = LEAVES[version]
             label = f"{subsystem_name}/{namespace_name}/{MODE_NAME}/v{version}"
             keys[(namespace_id, version)] = insert_key(
                 bind,
-                changeset_id=changeset_id,
+                changeset_id=changesets[version],
                 mode_id=mode_id,
                 namespace_id=namespace_id,
                 version=version,
                 label=label,
                 created_by="keytree_app",
                 comment=comment,
-                payload=payload,
+                payload=fx[fixture],
                 validation_status=validation_status,
             )
 
@@ -128,7 +129,7 @@ def upgrade() -> None:
         for version, validation_status in VERSIONS:
             keys[(parent_id, version)] = insert_bundle_key(
                 bind,
-                changeset_id=changeset_id,
+                changeset_id=changesets[version],
                 mode_id=mode_id,
                 namespace_id=parent_id,
                 version=version,

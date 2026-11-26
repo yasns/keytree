@@ -687,3 +687,37 @@ def test_build_key_children_raises_on_unknown_concrete_key_id():
         )
 
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.db
+def test_stage_edits_rejects_two_edits_for_the_same_mode(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            claims={
+                "cern_upn": "dup_mode",
+                "name": "dup_mode",
+                "resource_access": {"keytree": {"roles": ["keytree_superuser"]}},
+            }
+        )
+    )
+    edits = [
+        StagedEditIn(
+            subsystem_name="cms_run",
+            namespace_name="clock_source",
+            mode_name="default",
+            base_version=1,
+            proposed_payload=payload,
+            comment="dup",
+        )
+        for payload in ("LHC", "LOCAL")
+    ]
+
+    async def run() -> None:
+        async with session_factory() as session:
+            await stage_edits(edits, request, session)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(run())
+    assert exc.value.status_code == 400

@@ -174,7 +174,14 @@ def import_legacy(bind, subsystem: str, modes: list[dict], keys: list[dict]) -> 
         )
     }
 
-    changeset_id = insert_changeset(bind, "keytree_app", [f"keytree_{subsystem}_expert"])
+    roles = [f"keytree_{subsystem}_expert"]
+    # one staged edit per mode per changeset: one changeset per version, leaves before bundles
+    changesets: dict[tuple[bool, int], int] = {}
+
+    def changeset_for(bundle: bool, version: int) -> int:
+        if (bundle, version) not in changesets:
+            changesets[(bundle, version)] = insert_changeset(bind, "keytree_app", roles)
+        return changesets[(bundle, version)]
 
     # bundles may reference any leaf key regardless of relative order in `keys`
     leaf_keys = [k for k in keys if k["children"] is None]
@@ -186,7 +193,7 @@ def import_legacy(bind, subsystem: str, modes: list[dict], keys: list[dict]) -> 
         label = f"{subsystem}/{k['namespace']}/{k['mode']}/v{k['version']}"
         insert_key(
             bind,
-            changeset_id=changeset_id,
+            changeset_id=changeset_for(False, k["version"]),
             mode_id=mode_id,
             namespace_id=namespace_id,
             version=k["version"],
@@ -213,7 +220,7 @@ def import_legacy(bind, subsystem: str, modes: list[dict], keys: list[dict]) -> 
 
         insert_bundle_key(
             bind,
-            changeset_id=changeset_id,
+            changeset_id=changeset_for(True, k["version"]),
             mode_id=mode_id,
             namespace_id=namespace_id,
             version=k["version"],
@@ -225,7 +232,10 @@ def import_legacy(bind, subsystem: str, modes: list[dict], keys: list[dict]) -> 
             validation_status=k.get("validation_status", "skipped"),
         )
 
-    return changeset_id
+    if not changesets:
+        return insert_changeset(bind, "keytree_app", roles)
+    # archivals/decommissions go on the newest changeset, after the keys they retire
+    return max(changesets.values())
 
 
 def _seed_external_leaves(bind) -> None:
@@ -248,14 +258,14 @@ def _seed_external_leaves(bind) -> None:
         ).scalar()
         next_version = (next_version or 0) + 1
 
-        changeset_id = insert_changeset(bind, "keytree_app", ["keytree_superuser"])
-
         decommissioned = []
         for entry in entries:
             version = next_version
             next_version += 1
             label = f"{subsystem}/{leaf_ns}/default/v{version}"
 
+            # every entry is a new version of the same mode, so each needs its own changeset
+            changeset_id = insert_changeset(bind, "keytree_app", ["keytree_superuser"])
             insert_key(
                 bind,
                 changeset_id=changeset_id,

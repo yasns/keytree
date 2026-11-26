@@ -264,6 +264,9 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["mode_id"], ["mode.id"], name=op.f("fk_staged_edit_mode_id_mode")),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_staged_edit")),
+        sa.UniqueConstraint(
+            "changeset_id", "mode_id", name=op.f("uq_staged_edit_changeset_id_mode_id")
+        ),
     )
     op.execute("GRANT SELECT, INSERT, DELETE ON staged_edit TO keytree_app")
     op.execute("GRANT USAGE ON SEQUENCE staged_edit_id_seq TO keytree_app")

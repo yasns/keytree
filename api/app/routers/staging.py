@@ -495,6 +495,9 @@ async def stage_edits(
 
     await require_writable({e.subsystem_name for e in edits}, claims, session)
 
+    if len({(e.subsystem_name, e.namespace_name, e.mode_name) for e in edits}) < len(edits):
+        raise HTTPException(status_code=400, detail="more than one edit for the same mode")
+
     await upsert_app_user(claims, session)
 
     changeset = await _get_or_create_open_changeset(cern_login, session)
