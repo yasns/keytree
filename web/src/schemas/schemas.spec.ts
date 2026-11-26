@@ -6,7 +6,7 @@ import validYaml from './fixtures/valid.yaml?raw'
 import invalidYaml from './fixtures/invalid.yaml?raw'
 
 // display-only keywords consumed by monaco-yaml, unrecognized by ajv
-const ajv = new Ajv({ allErrors: true, allowUnionTypes: true })
+const ajv = new Ajv({ allErrors: true, allowUnionTypes: true, strictTypes: false })
   .addKeyword('errorMessage')
   .addKeyword('patternErrorMessage')
 const validate = ajv.compile(shepherd)
