@@ -356,8 +356,7 @@ async def _commit_rows(changeset_id: int, session: SessionDep) -> list[_CommitRo
 async def _guard_retired(rows: list[_CommitRow], changeset_id: int, session: SessionDep) -> None:
     """Defence in depth: re-check retirement that may have landed since these edits were staged."""
     _, concrete_ids = _proposed_child_refs(rows)
-    base_key_ids = {row.edit.base_key_id for row in rows if row.edit.base_key_id is not None}
-    retired_keys = await retired_key_labels(base_key_ids | concrete_ids, changeset_id, session)
+    retired_keys = await retired_key_labels(concrete_ids, changeset_id, session)
     retired_modes = [
         f"{row.subsystem_name}/{row.namespace_name}/{row.mode_name}"
         for row in rows

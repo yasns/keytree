@@ -114,7 +114,7 @@ const currentMode = useCurrentMode(
 )
 const archived = useIsArchived(currentMode)
 const notFound = ref(false)
-const { readOnly, readOnlyText } = useKeyReadOnly(() => subsystem, key, archived, notFound)
+const { readOnly, readOnlyText } = useKeyReadOnly(() => subsystem, archived, notFound)
 const dirty = ref(false)
 // Always the rightmost column, so nothing is ever deeper than it
 useDirtySource(dirty, Infinity)

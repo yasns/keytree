@@ -365,7 +365,7 @@ def test_discarding_an_open_changeset_clears_its_staged_decommission(
 
 
 @pytest.mark.db
-def test_staging_rejects_decommissioned_base_and_child_keys(
+def test_staging_builds_on_a_decommissioned_base_but_rejects_it_as_a_child(
     session_factory: async_sessionmaker[AsyncSession],
 ):
     async def run() -> tuple[int | None, int | None]:
@@ -397,8 +397,8 @@ def test_staging_rejects_decommissioned_base_and_child_keys(
                             namespace_name="l1_menu",
                             mode_name="guard_base_mode",
                             base_version=1,
-                            proposed_payload="attempted v2",
-                            comment="should be rejected",
+                            proposed_payload="fixed v2",
+                            comment="fixes the decommissioned v1",
                         )
                     ],
                     base_request,
@@ -457,7 +457,7 @@ def test_staging_rejects_decommissioned_base_and_child_keys(
 
         return base_status, child_status
 
-    assert asyncio.run(run()) == (400, 400)
+    assert asyncio.run(run()) == (None, 400)
 
 
 @pytest.mark.db
@@ -860,9 +860,12 @@ def test_toggle_archival_rejects_a_mode_still_referenced_by_staged_edits(
 def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
     session_factory: async_sessionmaker[AsyncSession],
 ):
-    """Previously this slipped past the toggle and only surfaced as a 409 at commit."""
+    """Previously this slipped past the toggle and only surfaced as a 409 at commit.
 
-    async def run() -> int | None:
+    The edit's own base key is not a reference, so it can still be decommissioned.
+    """
+
+    async def run() -> tuple[int | None, int]:
         login = "decom_rev"
         request = _fake_request(login)
         for mode_name in ("decom_rev_src", "decom_rev_parent"):
@@ -875,6 +878,7 @@ def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
                 payload="<menu/>",
             )
         source_key_id = await _key_id_by_label(session_factory, "ugt/l1_menu/decom_rev_src/v1")
+        base_key_id = await _key_id_by_label(session_factory, "ugt/l1_menu/decom_rev_parent/v1")
 
         async with session_factory() as session:
             await stage_edits(
@@ -892,14 +896,20 @@ def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
                 session,
             )
 
+        child_status: int | None = None
         try:
             async with session_factory() as session:
                 await toggle_decommission(DecommissionIn(key_id=source_key_id), request, session)
         except HTTPException as e:
-            return e.status_code
-        return None
+            child_status = e.status_code
 
-    assert asyncio.run(run()) == 400
+        async with session_factory() as session:
+            changeset = await toggle_decommission(
+                DecommissionIn(key_id=base_key_id), request, session
+            )
+        return child_status, len(changeset.edits)
+
+    assert asyncio.run(run()) == (400, 1)
 
 
 @pytest.mark.db
@@ -963,12 +973,12 @@ def test_staged_unretirement_lets_a_reference_be_staged_again(
 
 
 @pytest.mark.db
-def test_fork_and_copy_guard_children_but_allow_an_archived_source(
+def test_fork_and_copy_guard_children_but_allow_a_retired_source(
     session_factory: async_sessionmaker[AsyncSession],
 ):
-    """Forking out of an archived mode is the only migration path off it, so it stays allowed."""
+    """Archived or decommissioned sources may seed; only retired children are rejected."""
 
-    async def run() -> tuple[int, int | None, int | None]:
+    async def run() -> tuple[int, int | None, int | None, int]:
         login = "fork_guard"
         request = _fake_request(login)
         for mode_name in ("fork_guard_arch", "fork_guard_retired", "fork_guard_healthy"):
@@ -1048,9 +1058,40 @@ def test_fork_and_copy_guard_children_but_allow_an_archived_source(
         except HTTPException as e:
             copy_status = e.status_code
 
-        return forked, fork_status, copy_status
+        # A decommissioned source may seed a fork or a copy; that's "Restore as Latest Version".
+        async with session_factory() as session:
+            await fork_mode(
+                ForkIn(
+                    subsystem_name="ugt",
+                    namespace_name="l1_menu",
+                    mode_name="fork_guard_retired",
+                    base_version=1,
+                    new_mode_name="fork_guard_restored",
+                    description="seeded from a decommissioned key",
+                    proposed_payload="<menu/>",
+                    comment="allowed",
+                ),
+                request,
+                session,
+            )
+        async with session_factory() as session:
+            changeset = await copy_to_mode(
+                CopyIn(
+                    subsystem_name="ugt",
+                    namespace_name="l1_menu",
+                    mode_name="fork_guard_retired",
+                    base_version=1,
+                    target_mode_name="fork_guard_healthy",
+                    proposed_payload="<menu/>",
+                    comment="allowed",
+                ),
+                request,
+                session,
+            )
 
-    assert asyncio.run(run()) == (1, 400, 400)
+        return forked, fork_status, copy_status, len(changeset.edits)
+
+    assert asyncio.run(run()) == (1, 400, 400, 3)
 
 
 def _flatten(node: AggregateOut, prefix: str = "") -> dict[str, tuple[str | None, str | None]]:

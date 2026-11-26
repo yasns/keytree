@@ -294,15 +294,11 @@ const menuGroups = computed(() => {
       title: 'Fork to New Mode...',
       icon: 'mdi-source-fork',
       onClick: () => (forkDialog.value = true),
-      disabled: decommissioned.value,
-      disabledReason: decommissioned.value ? 'This key is decommissioned' : undefined,
     },
     {
       title: 'Copy to Existing Mode...',
       icon: 'mdi-source-pull',
       onClick: () => (copyDialog.value = true),
-      disabled: decommissioned.value,
-      disabledReason: decommissioned.value ? 'This key is decommissioned' : undefined,
     },
     {
       title: 'Restore as Latest Version...',

@@ -196,7 +196,7 @@ const payload = ref<KeyOut>()
 const modes = useModesByPath(toRef(props, 'subsystem'), toRef(props, 'name'))
 const currentMode = useCurrentMode(modes, toRef(props, 'mode'))
 const archived = useIsArchived(currentMode)
-const { readOnly, readOnlyText } = useKeyReadOnly(() => props.subsystem, payload, archived)
+const { readOnly, readOnlyText } = useKeyReadOnly(() => props.subsystem, archived)
 
 const children = ref<KeyChildMetaOut[]>()
 

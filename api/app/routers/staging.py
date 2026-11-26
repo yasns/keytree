@@ -349,7 +349,10 @@ async def retired_key_labels(
 async def blocking_edit_labels(
     rows: list[_EditRow], key_ids: set[int], mode_ids: set[int], session: SessionDep
 ) -> list[str]:
-    """Staged edits in this changeset that are based on, or reference, the given keys or modes."""
+    """Staged edits in this changeset that pin the given keys as children, or touch the given modes.
+
+    An edit's own base key doesn't count, so it may be decommissioned alongside the edit.
+    """
     if not key_ids and not mode_ids:
         return []
     children = {edit.id: _concrete_children(edit.proposed_children) for edit, *_ in rows}
@@ -361,9 +364,9 @@ async def blocking_edit_labels(
 
     labels = []
     for edit, subsystem_name, namespace_name, mode_name, *_ in rows:
-        refs = children[edit.id] | ({edit.base_key_id} if edit.base_key_id is not None else set())
+        refs = children[edit.id]
         hits_mode = edit.mode_id in mode_ids or any(
-            child_modes.get(key_id) in mode_ids for key_id in children[edit.id]
+            child_modes.get(key_id) in mode_ids for key_id in refs
         )
         if refs & key_ids or hits_mode:
             labels.append(f"{subsystem_name}/{namespace_name}/{mode_name} v{edit.expected_version}")
@@ -504,14 +507,11 @@ async def stage_edits(
 
     bases = await _resolve_bases(edits, changeset.id, session)
 
-    check_ids = {base.base_key_id for base in bases if base.base_key_id is not None}
+    # A decommissioned base is fine (that's how it gets fixed); only children are checked.
+    check_ids: set[int] = set()
     for edit_in in edits:
         check_ids |= _concrete_children(edit_in.proposed_children)
-    if retired := await retired_key_labels(check_ids, changeset.id, session):
-        raise HTTPException(
-            status_code=400,
-            detail=f"cannot use retired key(s): {', '.join(sorted(retired))}",
-        )
+    await _guard_retired_refs(check_ids, changeset.id, session)
 
     if archived := await archived_labels({base.mode_id for base in bases}, changeset.id, session):
         raise HTTPException(
@@ -676,20 +676,9 @@ async def _login_and_source(
     return cern_login, source
 
 
-async def _guard_retired_refs(
-    body: StagedEditIn, source: Key, changeset_id: int, session: SessionDep
-) -> None:
-    """Fork/copy guard: a decommissioned source may not seed content, nor retired keys be pinned."""
-    # An archived source stays allowed: forking is the only migration path off a frozen mode.
-    staged = await session.get(StagedDecommission, (changeset_id, source.id))
-    staged_flag = staged.decommissioned if staged is not None else None
-    if effective_flag(staged_flag, source.decommissioned_at is not None):
-        raise HTTPException(
-            status_code=400, detail=f"cannot use decommissioned source key: {source.label}"
-        )
-    if retired := await retired_key_labels(
-        _concrete_children(body.proposed_children), changeset_id, session
-    ):
+async def _guard_retired_refs(child_ids: set[int], changeset_id: int, session: SessionDep) -> None:
+    """Retired keys may not be pinned as children. Any base or source, retired or not, may seed."""
+    if retired := await retired_key_labels(child_ids, changeset_id, session):
         raise HTTPException(
             status_code=400, detail=f"cannot use retired key(s): {', '.join(sorted(retired))}"
         )
@@ -705,7 +694,7 @@ async def fork_mode(body: ForkIn, request: Request, session: SessionDep) -> Chan
 
     changeset = await _get_or_create_open_changeset(cern_login, session)
 
-    await _guard_retired_refs(body, source, changeset.id, session)
+    await _guard_retired_refs(_concrete_children(body.proposed_children), changeset.id, session)
 
     mode = Mode(
         namespace_id=source.namespace_id,
@@ -756,7 +745,7 @@ async def copy_to_mode(body: CopyIn, request: Request, session: SessionDep) -> C
     if await archived_labels({target.id}, changeset.id, session):
         raise HTTPException(status_code=400, detail="target mode is archived")
 
-    await _guard_retired_refs(body, source, changeset.id, session)
+    await _guard_retired_refs(_concrete_children(body.proposed_children), changeset.id, session)
 
     _ = await session.execute(
         delete(StagedEdit).where(
