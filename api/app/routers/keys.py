@@ -262,7 +262,6 @@ async def search_keys(
 
 
 async def _retired_descendants(key_id: int, session: SessionDep) -> list[RetiredRefOut]:
-    """Descendants (via key_child, any depth) that are decommissioned or whose mode is archived."""
     descendants = (
         select(KeyChild.child_key_id).where(KeyChild.parent_key_id == key_id).cte(recursive=True)
     )
@@ -416,7 +415,6 @@ async def _build_aggregate(
         return node
     seen = ancestors | {key.id}
     # Descends every node regardless of category, since category doesn't preclude child edges.
-    # ponytail: one query per node; batch per depth level if this gets slow
     for (
         child_alias,
         child,

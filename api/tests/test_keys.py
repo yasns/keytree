@@ -860,10 +860,7 @@ def test_toggle_archival_rejects_a_mode_still_referenced_by_staged_edits(
 def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
     session_factory: async_sessionmaker[AsyncSession],
 ):
-    """Previously this slipped past the toggle and only surfaced as a 409 at commit.
-
-    The edit's own base key is not a reference, so it can still be decommissioned.
-    """
+    """The edit's own base key is not a reference, so it can still be decommissioned."""
 
     async def run() -> tuple[int | None, int]:
         login = "decom_rev"
@@ -1058,7 +1055,6 @@ def test_fork_and_copy_guard_children_but_allow_a_retired_source(
         except HTTPException as e:
             copy_status = e.status_code
 
-        # A decommissioned source may seed a fork or a copy; that's "Restore as Latest Version".
         async with session_factory() as session:
             await fork_mode(
                 ForkIn(

@@ -10,7 +10,6 @@ from collections.abc import Sequence
 
 from alembic import op
 
-# revision identifiers, used by Alembic
 revision: str = "schema_grants"
 down_revision: str | Sequence[str] | None = "schema_base"
 branch_labels: str | Sequence[str] | None = None

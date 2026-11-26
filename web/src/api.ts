@@ -2,7 +2,7 @@ import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './api-types'
 import { useChangesStore } from './stores/changes'
 
-// Reloads the page, discarding any unstaged edits - so confirm first if there are any
+// Reloads the page, discarding any unstaged edits
 async function reauthenticate(): Promise<Response> {
   if (!(await useChangesStore().confirmDiscardBeyond())) {
     throw new Error('Reauthentication cancelled: unsaved edits kept')

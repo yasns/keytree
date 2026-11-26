@@ -26,7 +26,6 @@ export function useModesByPath(
   return modes
 }
 
-/** The mode matching `name` out of a `useModesByPath` list, if any. */
 export function useCurrentMode(
   modes: Ref<ModeOut[]>,
   name: Ref<string | undefined>,

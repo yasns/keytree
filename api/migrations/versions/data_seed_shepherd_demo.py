@@ -21,7 +21,6 @@ from migrations.seed import (
     namespace_ids_global,
 )
 
-# revision identifiers, used by Alembic
 revision: str = "data_seed_shepherd_demo"
 down_revision: str | Sequence[str] | None = "data_seed_v1_keys"
 branch_labels: str | Sequence[str] | None = None

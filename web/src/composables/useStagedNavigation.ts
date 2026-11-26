@@ -21,12 +21,12 @@ export function useStagedNavigation() {
     router.push(keyRoute(subsystem, name, mode, 'pending'))
   }
 
-  /** Keeps the open bundle path */
+  /** Keeps the open bundle path. */
   function showStaged(subsystem: string, name: string, mode: string) {
     void router.replace({ ...keyRoute(subsystem, name, mode, 'pending'), query: route.query })
   }
 
-  /** Falls back off the pending route */
+  /** Falls back off the pending route. */
   function backToVersion(subsystem: string, name: string, mode: string, version: number) {
     void router.replace({ ...keyRoute(subsystem, name, mode, version), query: route.query })
   }

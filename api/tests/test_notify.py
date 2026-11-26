@@ -206,7 +206,7 @@ def test_build_mails_disclaimer_names_the_subsystem_and_group():
         {"ugt": "uGT"},
     )
     _, _, html = mails[0]
-    disclaimer = html.rsplit("</table>", 1)[1]  # disclaimer sits after the table
+    disclaimer = html.rsplit("</table>", 1)[1]
     assert "You received this email because" in disclaimer
     assert "uGT" in disclaimer  # display name, not slug
     assert "cms-keytree-ugt@cern.ch" in disclaimer

@@ -262,7 +262,6 @@ export const useChangesStore = defineStore('changes', () => {
   }
 })
 
-/** Tags the flag with its bundle-path depth. */
 export function useDirtySource(dirty: Ref<boolean>, depth: number) {
   const changes = useChangesStore()
   const source = Symbol('dirty-source')

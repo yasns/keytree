@@ -13,7 +13,6 @@ from alembic import op
 
 from migrations.seed import namespace_ids_global, subsystem_ids, upsert
 
-# revision identifiers, used by Alembic
 revision: str = "data_seed_legacy_catalog"
 down_revision: str | Sequence[str] | None = "data_base"
 branch_labels: str | Sequence[str] | None = None

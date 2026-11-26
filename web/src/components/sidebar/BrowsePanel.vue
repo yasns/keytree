@@ -135,7 +135,7 @@ const autocompleteItems = computed<SelectItem[]>(() => {
     else groups.set(subsystem.category, [subsystem])
   }
 
-  const known = Object.keys(categoryLabels).filter((c) => groups.has(c)) // known categories in categoryLabels order
+  const known = Object.keys(categoryLabels).filter((c) => groups.has(c))
   const rest = [...groups.keys()].filter((c) => !(c in categoryLabels)) // anything the API adds later
 
   const items: SelectItem[] = []

@@ -5,7 +5,6 @@ import vueDevTools from 'vite-plugin-vue-devtools'
 import Vuetify, { transformAssetUrls } from 'vite-plugin-vuetify'
 import Fonts from 'unplugin-fonts/vite'
 
-// https://vite.dev/config/
 export default defineConfig({
   plugins: [
     vue({

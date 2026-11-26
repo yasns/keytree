@@ -12,7 +12,6 @@ from alembic import op
 
 from migrations.seed import DEFAULT_MODE_DESCRIPTION, namespace_ids_global, upsert
 
-# revision identifiers, used by Alembic
 revision: str = "data_seed_default_modes"
 down_revision: str | Sequence[str] | None = "data_seed_demo_roles"
 branch_labels: str | Sequence[str] | None = None

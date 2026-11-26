@@ -13,7 +13,6 @@ from sqlalchemy import text
 
 from migrations.seed import DEFAULT_MODE_DESCRIPTION
 
-# revision identifiers, used by Alembic
 revision: str = "data_seed_v1_keys"
 down_revision: str | Sequence[str] | None = "data_seed_default_modes"
 branch_labels: str | Sequence[str] | None = None

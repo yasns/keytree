@@ -52,11 +52,10 @@ def test_build_namespace_detail_versions_and_archived_modes():
     assert out.format == "yaml"
     assert out.subsystem_id == 3
     assert out.subsystem_name == "ugt"
-    # sorted alphabetically by name, not by id or input order
     assert [m.name for m in out.modes] == ["default", "retired_line"]
 
     default_mode, retired_mode = out.modes
-    assert default_mode.versions == [2, 1]  # newest first
+    assert default_mode.versions == [2, 1]
     assert default_mode.created_by_display_name == "Keytree App"
     assert default_mode.archived_by_display_name is None
     assert retired_mode.versions == []

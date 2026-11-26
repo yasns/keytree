@@ -1,9 +1,3 @@
-/**
- * src/styles/settings.scss
- *
- * Configures SASS variables and Vuetify overwrites
- */
-
 @use 'vuetify/settings' with (
   $grid-breakpoints: (
     'xs': 0,

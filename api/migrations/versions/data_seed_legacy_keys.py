@@ -21,7 +21,6 @@ from migrations.seed import (
     upsert,
 )
 
-# revision identifiers, used by Alembic
 revision: str = "data_seed_legacy_keys"
 down_revision: str | Sequence[str] | None = "data_seed_shepherd_demo"
 branch_labels: str | Sequence[str] | None = None
@@ -146,11 +145,9 @@ def key_id_by_version(bind, namespace_id: int, mode: str, version: int) -> int |
 def import_legacy(bind, subsystem: str, modes: list[dict], keys: list[dict]) -> int:
     """Each key entry has either "payload" (leaf) or "children" (bundle), never both.
 
-    A child ref is (namespace, mode, version) for a same-subsystem child, or
-    (subsystem, namespace, mode, version) for one in another subsystem. Children are
-    resolved by live DB lookup, not an in-memory map, since they may come from an
-    earlier migration or an earlier namespace in this same one; a ref that doesn't
-    resolve is silently dropped from the bundle.
+    A child ref is (namespace, mode, version), prefixed with subsystem when it crosses one.
+    Refs resolve by DB lookup since children may come from earlier migrations or namespaces;
+    a ref that doesn't resolve is silently dropped from the bundle.
     """
     ns_ids = namespace_ids_global(bind)
     namespace_ids = {ns: ns_id for (sub, ns), ns_id in ns_ids.items() if sub == subsystem}

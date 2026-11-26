@@ -13,7 +13,6 @@ from sqlalchemy import column, select, table
 
 from migrations.seed import subsystem_ids, upsert
 
-# revision identifiers, used by Alembic
 revision: str = "data_seed_demo_roles"
 down_revision: str | Sequence[str] | None = "data_seed_legacy_catalog"
 branch_labels: str | Sequence[str] | None = None

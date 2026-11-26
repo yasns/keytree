@@ -397,7 +397,6 @@ async function selectKeyVersion(child: KeyChildMetaOut, modeName: string, tip: U
   if (key) childChoice.set(child.alias, { keyId: key.id, mode: modeName, version: key.version })
 }
 
-/** When ahead of the row's own selection. */
 function upgrade(child: KeyChildMetaOut): Upgrade | undefined {
   const choice = childChoice.get(child.alias)
   if (!choice || choice.version === null) return undefined
@@ -439,7 +438,7 @@ function rowDirty(child: KeyChildMetaOut): boolean {
   return currentValue(child) !== baseline
 }
 
-/** The key a row points at per its pending UI choice */
+/** The key a row points at per its pending UI choice. */
 function resolvedChild(child: KeyChildMetaOut): KeyChildMetaOut {
   if (child.category === 'external') {
     return { ...child, payload: externalChoice.get(child.alias) || null }
@@ -467,7 +466,7 @@ async function maybeReopen(child: KeyChildMetaOut) {
   emit('select', resolvedChild(child))
 }
 
-/** Per-row derivations done once here */
+/** Per-row derivations done once here. */
 const rows = computed(() =>
   (children.value ?? []).map((child) => ({
     child,

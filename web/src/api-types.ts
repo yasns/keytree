@@ -422,7 +422,8 @@ export interface paths {
         };
         /**
          * Get Subsystem Tree
-         * @description Returns a subsystem's namespace hierarchy as a forest. Does not cross subsystem boundaries.
+         * @description Returns a subsystem's namespace hierarchy as a forest. Does not cross subsystem
+         *     boundaries.
          */
         get: operations["get_subsystem_tree_api_subsystems__subsystem_id__tree_get"];
         put?: never;

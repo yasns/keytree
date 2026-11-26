@@ -31,7 +31,7 @@ async function catch404<T>(p: Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-/** The key filling a child alias, or undefined when the alias is empty */
+/** The key filling a child alias, or undefined when the alias is empty. */
 export function childLocator(child: KeyChildMetaOut): BundleRoot | undefined {
   if (child.mode_name === null || child.version === null) return undefined
   return {

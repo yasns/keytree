@@ -36,14 +36,12 @@ def test_build_tree_roots_aliases_and_subsystem_boundary():
 
     tcds_out = conf_out.children[0]
     assert tcds_out.name == "tcds"
-    # Same foreign namespace reached under two aliases from one parent.
     assert [c.alias for c in tcds_out.children] == ["ugmt", "ugt"]
     assert all(c.id == 20 and c.subsystem_id == 2 and c.children == [] for c in tcds_out.children)
 
     ugt_conf_out = conf_out.children[1]
     assert ugt_conf_out.id == 20
     assert ugt_conf_out.subsystem_id == 2
-    # boundary crossed: no recursion despite an entry for id 20
     assert ugt_conf_out.children == []
 
     rs_out = next(r for r in roots if r.alias == "rs")

@@ -95,7 +95,7 @@ def edit_entry(
         url = _url(subsystem_name, namespace_name, mode_name, f"v{new_version}")
         link_text = "View key"
     return Entry(
-        emoji="\U0001f331" if is_fork else "\U0001f511",  # 🌱 fork, 🔑 new version
+        emoji="🌱" if is_fork else "🔑",
         label_html=label_html,
         detail="Fork" if is_fork else "New key",
         counts=counts,
@@ -110,7 +110,7 @@ def archival_entry(
 ) -> Entry:
     path = _escaped_path(subsystem_name, namespace_name, mode_name)
     return Entry(
-        emoji="\U0001f4e6" if archived else "\U0001f4e4",  # 📦 archive, 📤 unarchive
+        emoji="📦" if archived else "📤",
         label_html=f"<s>{path}</s>" if archived else path,
         detail="Archive mode" if archived else "Unarchive mode",
         counts="",
@@ -125,7 +125,7 @@ def decommission_entry(
 ) -> Entry:
     escaped = html.escape(label)
     return Entry(
-        emoji="⛔" if decommissioned else "♻️",  # ⛔ decommission, ♻️ recommission
+        emoji="⛔" if decommissioned else "♻️",
         label_html=f"<s>{escaped}</s>" if decommissioned else escaped,
         detail="Decommission key" if decommissioned else "Recommission key",
         counts="",

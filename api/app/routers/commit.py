@@ -252,7 +252,6 @@ async def _notification_entries(
     decommission_ctx: dict[int, tuple[str, str, str, str]],
     session: SessionDep,
 ) -> dict[str, list[Entry]]:
-    """Mirrors the sidebar's Version Control panel: same entries, same external-edit filter."""
     notifiable_rows = [row for row in rows if row.category != "external"]
     ancestor_payloads, ancestor_children = await _ancestor_data(notifiable_rows, session)
     keys_by_mode = {key.mode_id: key for key in keys}
@@ -373,8 +372,7 @@ async def _guard_retired(rows: list[_CommitRow], changeset_id: int, session: Ses
 
 
 def _proposed_child_refs(rows: list[_CommitRow]) -> tuple[set[tuple[int, str]], set[int]]:
-    """(namespace_id, alias) pairs needing a NamespaceEdge lookup, and key ids needing a
-    namespace_id."""
+    """(namespace_id, alias) pairs needing a NamespaceEdge lookup, and key ids needing one."""
     none_aliases: set[tuple[int, str]] = set()
     concrete_ids: set[int] = set()
     for row in rows:
