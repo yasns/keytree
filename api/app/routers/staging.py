@@ -369,7 +369,7 @@ async def blocking_edit_labels(
             child_modes.get(key_id) in mode_ids for key_id in refs
         )
         if refs & key_ids or hits_mode:
-            labels.append(f"{subsystem_name}/{namespace_name}/{mode_name} v{edit.expected_version}")
+            labels.append(f"{subsystem_name}/{namespace_name}/{mode_name}/v{edit.expected_version}")
     return labels
 
 
