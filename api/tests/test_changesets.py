@@ -404,11 +404,9 @@ def test_resolve_bases_restages_onto_a_forked_modes_own_edit(
 
 
 @pytest.mark.db
-def test_restaging_a_fresh_fork_back_to_its_source_leaves_nothing_pending(
+def test_restaging_a_fresh_fork_back_to_its_source_keeps_it_staged(
     session_factory: async_sessionmaker[AsyncSession],
 ):
-    """A freshly-forked mode has no base_key_id yet, only copied_from_key_id; the no-op
-    suppression must compare against that too, not just an already-committed mode's base_key_id."""
     cern_login = "fork_noop"
     request = SimpleNamespace(
         state=SimpleNamespace(
@@ -471,7 +469,6 @@ def test_restaging_a_fresh_fork_back_to_its_source_leaves_nothing_pending(
                 session,
             )
 
-        # Re-stage the freshly-forked mode back to the exact content it was copied from.
         async with session_factory() as session:
             await stage_edits(
                 [
@@ -490,12 +487,12 @@ def test_restaging_a_fresh_fork_back_to_its_source_leaves_nothing_pending(
 
         async with session_factory() as session:
             return await session.scalar(
-                select(Mode.id).where(
-                    Mode.namespace_id == namespace_id, Mode.name == "fork_noop_target"
-                )
+                select(StagedEdit.copied_from_key_id)
+                .join(Mode, Mode.id == StagedEdit.mode_id)
+                .where(Mode.namespace_id == namespace_id, Mode.name == "fork_noop_target")
             )
 
-    assert asyncio.run(run()) is None
+    assert asyncio.run(run()) is not None
 
 
 def test_conflicts_ignores_an_old_base_and_flags_a_taken_version():

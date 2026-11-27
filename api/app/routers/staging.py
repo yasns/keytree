@@ -434,10 +434,6 @@ class _ResolvedBase(NamedTuple):
     copied_from_key_id: int | None
 
 
-def _baseline_id(base: _ResolvedBase) -> int | None:
-    return base.base_key_id if base.base_key_id is not None else base.copied_from_key_id
-
-
 async def _resolve_bases(
     edits: list[StagedEditIn], changeset_id: int, session: SessionDep
 ) -> list[_ResolvedBase]:
@@ -526,16 +522,17 @@ async def stage_edits(
         )
     )
 
-    baseline_ids = {bid for base in bases if (bid := _baseline_id(base)) is not None}
-    baseline_payloads, baseline_children = await key_ancestry(baseline_ids, session)
+    base_ids = {base.base_key_id for base in bases if base.base_key_id is not None}
+    base_payloads, base_children = await key_ancestry(base_ids, session)
 
     for edit_in, base in zip(edits, bases, strict=True):
-        baseline_key_id = _baseline_id(base)
-        if baseline_key_id is not None:
-            if edit_in.proposed_payload == baseline_payloads.get(baseline_key_id) and (
-                edit_in.proposed_children or {}
-            ) == baseline_children.get(baseline_key_id, {}):
-                continue  # re-staged to the exact baseline: leave it undone
+        # Re-staging to the committed base undoes the edit; a fresh fork has no base, so it stays.
+        if (
+            base.base_key_id is not None
+            and edit_in.proposed_payload == base_payloads.get(base.base_key_id)
+            and (edit_in.proposed_children or {}) == base_children.get(base.base_key_id, {})
+        ):
+            continue
         session.add(
             StagedEdit(
                 changeset_id=changeset.id,
@@ -550,7 +547,6 @@ async def stage_edits(
             )
         )
 
-    await _delete_orphan_modes(cern_login, session)
     await session.commit()
     return await changeset_out(changeset, session)
 
