@@ -42,4 +42,5 @@ const changes = useChangesStore()
 const snackbar = useSnackbarStore()
 
 onMounted(() => Promise.all([auth.checkAuth(), changes.load()]))
+window.addEventListener('focus', () => changes.load()) // another tab may have staged or committed meanwhile
 </script>
