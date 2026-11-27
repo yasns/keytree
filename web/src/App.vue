@@ -25,6 +25,19 @@
       @confirm="changes.resolveConfirm(true)"
       @cancel="changes.resolveConfirm(false)"
     ></ConfirmDialog>
+
+    <v-dialog v-model="auth.signInOpen" max-width="420" persistent>
+      <v-card title="Session expired">
+        <v-card-text>
+          Sign in again in the popup to continue. Your unsaved changes stay on this page.
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer></v-spacer>
+          <v-btn variant="text" @click="auth.resolveSignIn(false)">Cancel</v-btn>
+          <v-btn variant="flat" color="primary" @click="auth.openSignInPopup()">Sign in</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </v-app>
 </template>
 

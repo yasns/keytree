@@ -1,20 +1,36 @@
 import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './api-types'
+import { useAuthStore } from './stores/auth'
 import { useChangesStore } from './stores/changes'
 
-// Reloads the page, discarding any unstaged edits
-async function reauthenticate(): Promise<Response> {
-  if (!(await useChangesStore().confirmDiscardBeyond())) {
-    throw new Error('Reauthentication cancelled: unsaved edits kept')
+// With unstaged edits, sign in through a popup and replay the request so the page survives
+async function reauthenticate(request: Request): Promise<Response> {
+  if (useChangesStore().dirtyBeyond(-Infinity)) {
+    if (!(await useAuthStore().signInAgain())) {
+      throw new Error('Sign-in cancelled: unsaved edits kept')
+    }
+    const response = await fetch(request.clone())
+    return response.type === 'opaqueredirect' ? reauthenticate(request) : response
   }
   const returnTo = encodeURIComponent(window.location.href)
   window.location.href = `/api/auth/token_request?redirect_uri=${returnTo}`
   return new Promise<Response>(() => {}) // page is navigating away; never resolves
 }
 
+// fetch consumes the request body, so keep a copy to replay
+const replayable = new Map<string, Request>()
+
 const reauth: Middleware = {
-  onResponse({ response }) {
-    if (response.type === 'opaqueredirect') return reauthenticate()
+  onRequest({ request, id }) {
+    replayable.set(id, request.clone())
+  },
+  onResponse({ response, id }) {
+    const request = replayable.get(id)!
+    replayable.delete(id)
+    if (response.type === 'opaqueredirect') return reauthenticate(request)
+  },
+  onError({ id }) {
+    replayable.delete(id)
   },
 }
 

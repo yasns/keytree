@@ -32,6 +32,34 @@ export const useAuthStore = defineStore('auth', () => {
     writableSubsystems.value = unwrap(subsystemsRes)
   }
 
+  const signInOpen = ref(false)
+  let signInWaiters: Array<(signedIn: boolean) => void> = []
+
+  // Posted by public/signed-in.html once the popup's sign-in lands
+  new BroadcastChannel('keytree-auth').onmessage = () => resolveSignIn(true)
+
+  /** Resolves true once signed in, false if the user cancels. */
+  function signInAgain(): Promise<boolean> {
+    signInOpen.value = true
+    return new Promise((resolve) => signInWaiters.push(resolve))
+  }
+
+  function openSignInPopup() {
+    const returnTo = encodeURIComponent(new URL('/signed-in.html', window.location.origin).href)
+    window.open(
+      `/api/auth/token_request?redirect_uri=${returnTo}`,
+      'keytree-sign-in',
+      'popup,width=520,height=680',
+    )
+  }
+
+  function resolveSignIn(signedIn: boolean) {
+    signInOpen.value = false
+    const waiters = signInWaiters
+    signInWaiters = []
+    for (const resolve of waiters) resolve(signedIn)
+  }
+
   function logout() {
     window.location.href = '/api/auth/logout'
   }
@@ -45,6 +73,10 @@ export const useAuthStore = defineStore('auth', () => {
     writableSubsystems,
     canEdit,
     checkAuth,
+    signInOpen,
+    signInAgain,
+    openSignInPopup,
+    resolveSignIn,
     logout,
   }
 })

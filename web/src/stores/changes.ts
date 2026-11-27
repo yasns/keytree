@@ -46,8 +46,7 @@ export const useChangesStore = defineStore('changes', () => {
   }
 
   const confirmOpen = ref(false)
-  // Queued rather than single-slot: concurrent callers (e.g. several requests reauthenticating
-  // at once) must all be resolved by the one dialog answer, not clobber each other.
+  // Queued because concurrent callers must all be resolved by the one dialog answer
   let pendingConfirms: Array<(leave: boolean) => void> = []
 
   /** Default `depth`: any depth, i.e. anything dirty at all. */
