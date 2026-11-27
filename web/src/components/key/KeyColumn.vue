@@ -497,7 +497,10 @@ function buildEdits(comment: string): {
       if (!locator) continue
       const value = externalChoice.get(child.alias) ?? ''
       const changed = value !== (child.payload ?? '')
-      proposedChildren[child.alias] = changed ? null : child.id
+      if (changed) proposedChildren[child.alias] = null
+      else if (child.id !== null) proposedChildren[child.alias] = child.id
+      // else if empty and untouched: left out so it stays empty 
+      // null would mean "this changeset fills it"
       if (changed) {
         childEdits.push({
           subsystem_name: locator.subsystem,
@@ -511,7 +514,7 @@ function buildEdits(comment: string): {
       }
     } else {
       const choice = childChoice.get(child.alias)
-      // cleared rows stay out of the map: no child row on commit
+      // cleared rows stay out of the map so no child row on commit
       if (!choice?.mode) continue
       proposedChildren[child.alias] = choice.keyId
     }
