@@ -277,17 +277,14 @@ const hasInvalidEdits = computed(() =>
 
 async function goToEdit(edit: StagedEditOut) {
   if (!(await changes.confirmDiscard())) return
-  pushDiffRoute(
-    router,
-    edit.subsystem_name,
-    edit.namespace_name,
-    edit.mode_name,
-    edit.base_version,
-    {
-      mode: edit.mode_name,
-      version: 'pending',
-    },
-  )
+  const from =
+    edit.base_version === null && edit.copied_from
+      ? { mode: edit.copied_from.mode_name, version: edit.copied_from.version }
+      : { mode: edit.mode_name, version: edit.base_version }
+  pushDiffRoute(router, edit.subsystem_name, edit.namespace_name, from.mode, from.version, {
+    mode: edit.mode_name,
+    version: 'pending',
+  })
 }
 
 async function goToPayload(edit: StagedEditOut) {
