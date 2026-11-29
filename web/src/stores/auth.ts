@@ -36,7 +36,10 @@ export const useAuthStore = defineStore('auth', () => {
   let signInWaiters: Array<(signedIn: boolean) => void> = []
 
   // Posted by public/signed-in.html once the popup's sign-in lands
-  new BroadcastChannel('keytree-auth').onmessage = () => resolveSignIn(true)
+  new BroadcastChannel('keytree-auth').onmessage = () => {
+    resolveSignIn(true)
+    void checkAuth()
+  }
 
   /** Resolves true once signed in, false if the user cancels. */
   function signInAgain(): Promise<boolean> {

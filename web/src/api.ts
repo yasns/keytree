@@ -3,18 +3,35 @@ import type { paths } from './api-types'
 import { useAuthStore } from './stores/auth'
 import { useChangesStore } from './stores/changes'
 
+let leaving = false
+
+// A page restored from the back/forward cache never left
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) leaving = false
+})
+
+// Requests cut off by the sign-in redirect stay pending rather than report errors for a leaving page
+const never = () => new Promise<Response>(() => {})
+
 // With unstaged edits, sign in through a popup and replay the request so the page survives
 async function reauthenticate(request: Request): Promise<Response> {
+  // Another request's sign-in may have renewed the session while this one was in flight
+  const retry = await fetch(request.clone()).catch((err: unknown) => {
+    if (leaving) return never()
+    throw err
+  })
+  if (retry.type !== 'opaqueredirect') return retry
   if (useChangesStore().dirtyBeyond(-Infinity)) {
     if (!(await useAuthStore().signInAgain())) {
       throw new Error('Sign-in cancelled: unsaved edits kept')
     }
-    const response = await fetch(request.clone())
-    return response.type === 'opaqueredirect' ? reauthenticate(request) : response
+    return reauthenticate(request)
   }
+  if (leaving) return never()
   const returnTo = encodeURIComponent(window.location.href)
+  leaving = true
   window.location.href = `/api/auth/token_request?redirect_uri=${returnTo}`
-  return new Promise<Response>(() => {}) // page is navigating away; never resolves
+  return never()
 }
 
 // fetch consumes the request body, so keep a copy to replay
@@ -31,6 +48,7 @@ const reauth: Middleware = {
   },
   onError({ id }) {
     replayable.delete(id)
+    if (leaving) return never()
   },
 }
 
