@@ -2,11 +2,9 @@ import asyncio
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.authz import require_writable, subsystems_of_modes, writable_subsystems
-from app.db.models import Mode, Namespace, Subsystem
+from app.authz import require_writable, writable_subsystems
 
 
 def _claims(roles: list[str]) -> dict[str, object]:
@@ -68,21 +66,3 @@ def test_require_writable_passes_inside_the_grant(
             await require_writable({"ugt"}, _claims(["keytree_ugt_expert"]), session)
 
     asyncio.run(run())  # doesn't raise
-
-
-@pytest.mark.db
-def test_subsystems_of_modes_resolves_a_seeded_mode(
-    session_factory: async_sessionmaker[AsyncSession],
-):
-    async def run() -> set[str]:
-        async with session_factory() as session:
-            mode_id = await session.scalar(
-                select(Mode.id)
-                .join(Namespace, Namespace.id == Mode.namespace_id)
-                .join(Subsystem, Subsystem.id == Namespace.subsystem_id)
-                .where(Subsystem.name == "cms_run", Namespace.name == "clock_source")
-            )
-            assert mode_id is not None
-            return await subsystems_of_modes({mode_id}, session)
-
-    assert asyncio.run(run()) == {"cms_run"}

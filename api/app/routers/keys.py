@@ -1,11 +1,11 @@
 import re
 from datetime import datetime
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg.errors import InvalidRegularExpression, QueryCanceled
 from pydantic import BaseModel, BeforeValidator
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import Select, func, literal, select, text, tuple_
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 from tsgauth.fastapi import JWTBearerClaims
@@ -360,14 +360,16 @@ def _build_child_meta(row: _ChildRow) -> KeyChildMetaOut:
     )
 
 
-async def _child_level(
-    parent_key_id: int, parent_namespace_id: int, session: SessionDep
-) -> list[_ChildRow]:
-    """One row per alias declared on the parent namespace, whether emptied or not."""
+async def _child_levels(
+    parent_key_ids: set[int] | Select[Any], session: SessionDep
+) -> dict[int, list[_ChildRow]]:
+    """Parent key id -> one row per alias declared on its namespace, whether emptied or not."""
+    parent = aliased(Key)
     child = aliased(Key)
 
     rows = await session.execute(
         select(
+            parent.id,
             NamespaceEdge.alias,
             child,
             Namespace.id,
@@ -377,20 +379,24 @@ async def _child_level(
             Namespace.format,
             Mode.name,
         )
-        .select_from(NamespaceEdge)
+        .select_from(parent)
+        .join(NamespaceEdge, NamespaceEdge.parent_namespace_id == parent.namespace_id)
         .join(Namespace, Namespace.id == NamespaceEdge.child_namespace_id)
         .join(Subsystem, Subsystem.id == Namespace.subsystem_id)
         .outerjoin(
             KeyChild,
-            (KeyChild.parent_key_id == parent_key_id) & (KeyChild.alias == NamespaceEdge.alias),
+            (KeyChild.parent_key_id == parent.id) & (KeyChild.alias == NamespaceEdge.alias),
         )
         .outerjoin(child, child.id == KeyChild.child_key_id)
         .outerjoin(Mode, Mode.id == child.mode_id)
-        .where(NamespaceEdge.parent_namespace_id == parent_namespace_id)
+        .where(parent.id.in_(parent_key_ids))
         .order_by(NamespaceEdge.alias)
     )
 
-    return [cast("_ChildRow", row) for row in rows.tuples()]
+    levels: dict[int, list[_ChildRow]] = {}
+    for parent_id, *row in rows.tuples():
+        levels.setdefault(parent_id, []).append(cast("_ChildRow", tuple(row)))
+    return levels
 
 
 @router.get("/{subsystem_name}/{namespace_name}/{mode_name}/{version}/children")
@@ -403,12 +409,16 @@ async def get_key_children(
 ) -> list[KeyChildMetaOut]:
     """One level of a bundle: one row per alias, whether emptied or not."""
     parent = await key_or_404(subsystem_name, namespace_name, mode_name, version, session)
-    rows = await _child_level(parent.id, parent.namespace_id, session)
+    rows = (await _child_levels({parent.id}, session)).get(parent.id, [])
     return [_build_child_meta(row) for row in rows]
 
 
-async def _build_aggregate(
-    alias: str | None, key: Key, format_: str | None, ancestors: frozenset[int], session: SessionDep
+def _build_aggregate(
+    alias: str | None,
+    key: Key,
+    format_: str | None,
+    ancestors: frozenset[int],
+    levels: dict[int, list[_ChildRow]],
 ) -> AggregateOut:
     node = AggregateOut(alias=alias, label=key.label, format=format_, payload=key.payload)
     if key.id in ancestors:
@@ -424,11 +434,11 @@ async def _build_aggregate(
         _category,
         child_format,
         _mode_name,
-    ) in await _child_level(key.id, key.namespace_id, session):
+    ) in levels.get(key.id, []):
         node.children.append(
             AggregateOut(alias=child_alias, label=None, format=child_format, payload=None)
             if child is None
-            else await _build_aggregate(child_alias, child, child_format, seen, session)
+            else _build_aggregate(child_alias, child, child_format, seen, levels)
         )
     return node
 
@@ -446,4 +456,9 @@ async def aggregate_key(
     format_ = await session.scalar(
         select(Namespace.format).where(Namespace.id == root.namespace_id)
     )
-    return await _build_aggregate(None, root, format_, frozenset(), session)
+    reachable = select(literal(root.id).label("key_id")).cte(recursive=True)
+    reachable = reachable.union(
+        select(KeyChild.child_key_id).join(reachable, KeyChild.parent_key_id == reachable.c.key_id)
+    )
+    levels = await _child_levels(select(reachable.c.key_id), session)
+    return _build_aggregate(None, root, format_, frozenset(), levels)

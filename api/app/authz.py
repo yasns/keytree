@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.db.base import SessionDep
-from app.db.models import Mode, Namespace, Role, RoleSubsystem, Subsystem
+from app.db.models import Role, RoleSubsystem, Subsystem
 
 
 def claim_roles(claims: dict[str, object]) -> list[str]:
@@ -22,19 +22,6 @@ async def writable_subsystems(claims: dict[str, object], session: SessionDep) ->
         .join(RoleSubsystem, RoleSubsystem.subsystem_id == Subsystem.id)
         .join(Role, Role.id == RoleSubsystem.role_id)
         .where(Role.cern_role_name.in_(roles))
-    )
-    return set(rows)
-
-
-async def subsystems_of_modes(mode_ids: set[int], session: SessionDep) -> set[str]:
-    if not mode_ids:
-        return set()
-    rows = await session.scalars(
-        select(Subsystem.name)
-        .select_from(Mode)
-        .join(Namespace, Namespace.id == Mode.namespace_id)
-        .join(Subsystem, Subsystem.id == Namespace.subsystem_id)
-        .where(Mode.id.in_(mode_ids))
     )
     return set(rows)
 
