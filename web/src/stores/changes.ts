@@ -98,6 +98,16 @@ export const useChangesStore = defineStore('changes', () => {
     )
   }
 
+  /** A version with no key id is one only a staged edit produces; true once that edit is gone. */
+  function stagedGone(
+    subsystem: string,
+    name: string,
+    selected: { mode: string | null; keyId: number | null; version: number | null },
+  ) {
+    const { mode, keyId, version } = selected
+    return keyId === null && version !== null && !!mode && !stagedForMode(subsystem, name, mode)
+  }
+
   /** Edit on a mode based on the given version. Forks match on their produced version instead. */
   function stagedFor(
     subsystem: string,
@@ -236,6 +246,7 @@ export const useChangesStore = defineStore('changes', () => {
     stagedFor,
     stagedForNamespace,
     stagedForMode,
+    stagedGone,
     stagedForColumn,
     overlayStagedChild,
     stagedArchival,

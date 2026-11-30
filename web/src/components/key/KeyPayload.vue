@@ -251,11 +251,11 @@ function baseEdit(comment: string) {
 }
 
 async function save(comment: string) {
+  const wasPending = pending
   await changes.stage([baseEdit(comment)])
-  const { edit, left } = afterStage(subsystem, name, mode, version, pending)
-  if (left) return
+  const edit = afterStage(subsystem, name, mode, wasPending)
   resetToBaseline()
-  if (pending) return
+  if (wasPending) return
   routeStaged(subsystem, name, mode, edit, depth, canQueue)
 }
 

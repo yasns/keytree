@@ -110,13 +110,15 @@ export function leafLocatorFor(entry: KeyChildMetaOut | undefined) {
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { childLocator, useNavStore } from '@/stores/nav'
+import { type BundleRoot, childLocator, useNavStore } from '@/stores/nav'
 import { useAuthStore } from '@/stores/auth'
+import { useChangesStore } from '@/stores/changes'
 import KeyColumn from './KeyColumn.vue'
 import KeyPayload from './KeyPayload.vue'
 
 const nav = useNavStore()
 const auth = useAuthStore()
+const changes = useChangesStore()
 const route = useRoute()
 const router = useRouter()
 const editorExpanded = ref(false)
@@ -176,18 +178,67 @@ function onClose(i: number) {
 
 // Rebuild the column stack from the URL
 let resolveToken = 0
+const resolving = ref(false)
 
 watch(
   () => [nav.bundleRoot, route.query.at as string | undefined] as const,
-  async ([root, at]) => {
+  async ([root, at], prev) => {
     if (!root) return
-    if (encodeBundlePath(nav.bundlePath) === (at ?? '')) return
-    const token = ++resolveToken
-    const path = await nav.resolveBundlePath(root, parseBundlePath(at))
-    if (token !== resolveToken) return
-    nav.bundlePath = path
+    const prevRoot = prev?.[0]
+    // a new root, even the same key at another version, may resolve its aliases to other keys
+    const relabeled = !!prevRoot && prevRoot !== root && !changes.dirtyBeyond(0)
+    if (!relabeled && encodeBundlePath(nav.bundlePath) === (at ?? '')) return
+    if (await resolvePath(root, parseBundlePath(at))) pushPath()
   },
   { immediate: true },
+)
+
+/** False when a newer resolve took over. */
+async function resolvePath(
+  root: BundleRoot,
+  aliases: string[],
+  keep: KeyChildMetaOut[] = [],
+): Promise<boolean> {
+  const token = ++resolveToken
+  resolving.value = true
+  try {
+    const path = await nav.resolveBundlePath(root, aliases)
+    if (token !== resolveToken) return false
+    nav.bundlePath = [...keep, ...path]
+    return true
+  } finally {
+    if (token === resolveToken) resolving.value = false
+  }
+}
+
+const staleIndex = computed(() =>
+  nav.bundlePath.findIndex((e) =>
+    changes.stagedGone(e.subsystem_name, e.namespace_name, {
+      mode: e.mode_name,
+      keyId: e.id,
+      version: e.version,
+    }),
+  ),
+)
+
+watch(
+  () =>
+    !resolving.value && // a resolve in flight rebuilds from a fresher root than the kept prefix
+    staleIndex.value >= 0 &&
+    !changes.dirtyBeyond(staleIndex.value) // columns from the stale entry on are rebuilt
+      ? staleIndex.value
+      : -1,
+  async (i) => {
+    if (i < 0) return
+    const parent = i === 0 ? nav.bundleRoot : childLocator(nav.bundlePath[i - 1]!)
+    if (!parent) return
+    const applied = await resolvePath(
+      parent,
+      nav.bundlePath.slice(i).map((e) => e.alias),
+      nav.bundlePath.slice(0, i),
+    )
+    if (applied) pushPath()
+  },
 )
 
 const scroller = ref<HTMLDivElement>()

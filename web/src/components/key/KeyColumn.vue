@@ -499,7 +499,7 @@ function buildEdits(comment: string): {
       const changed = value !== (child.payload ?? '')
       if (changed) proposedChildren[child.alias] = null
       else if (child.id !== null) proposedChildren[child.alias] = child.id
-      // else if empty and untouched: left out so it stays empty 
+      // else if empty and untouched: left out so it stays empty
       // null would mean "this changeset fills it"
       if (changed) {
         childEdits.push({
@@ -538,16 +538,10 @@ function baseEdit(comment: string, proposedChildren: Record<string, number | nul
 async function save(comment: string) {
   if (!children.value) return
   const { childEdits, proposedChildren } = buildEdits(comment)
+  const wasPending = props.pending
   await changes.stage([...childEdits, baseEdit(comment, proposedChildren)])
-  const { edit, left } = afterStage(
-    props.subsystem,
-    props.name,
-    props.mode,
-    props.version,
-    props.pending,
-  )
-  if (left) return
-  if (props.pending) return
+  const edit = afterStage(props.subsystem, props.name, props.mode, wasPending)
+  if (wasPending) return
   routeStaged(props.subsystem, props.name, props.mode, edit, props.depth, props.canQueue)
 }
 
@@ -631,11 +625,21 @@ watch(() => [props.subsystem, props.name, props.mode, props.version, props.pendi
 watch(
   () => nav.keysToken,
   () => {
-    if (!dirty.value) void load()
+    // a pending column whose edit is gone has no key to load; the stale-path reset replaces it
+    if (!dirty.value && (!props.pending || staged.value)) void load()
   },
 )
 
 watch(staged, applyBaseline)
+
+function stagedGone(child: KeyChildMetaOut) {
+  const choice = childChoice.get(child.alias)
+  return !!choice && changes.stagedGone(child.subsystem_name, child.namespace_name, choice)
+}
+watch(
+  () => children.value?.filter(stagedGone) ?? [],
+  (gone) => gone.forEach(applyBaselineRow),
+)
 </script>
 
 <style scoped>

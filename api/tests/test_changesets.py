@@ -1,12 +1,14 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.db.models import (
     AppUser,
@@ -14,6 +16,7 @@ from app.db.models import (
     Key,
     Mode,
     Namespace,
+    NamespaceEdge,
     StagedArchival,
     StagedDecommission,
     StagedEdit,
@@ -370,6 +373,358 @@ def test_discard_edit_removes_only_that_edit_and_its_orphan_fork(
     assert other_edit_remains
 
 
+def _superuser_request(cern_login: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        state=SimpleNamespace(
+            claims={
+                "cern_upn": cern_login,
+                "name": cern_login,
+                "resource_access": {"keytree": {"roles": ["keytree_superuser"]}},
+            }
+        )
+    )
+
+
+class _Level(NamedTuple):
+    mode_id: int
+    key_id: int
+    subsystem: str
+    namespace: str
+    alias: str | None
+
+
+async def _committed_chain(
+    session_factory: async_sessionmaker[AsyncSession], cern_login: str, depth: int
+) -> list[_Level]:
+    """A parent->child chain of namespaces, each with a v1 key on mode `cern_login`."""
+    request = _superuser_request(cern_login)
+    async with session_factory() as session:
+        await upsert_app_user({"cern_upn": cern_login, "name": cern_login}, session)
+        edges = [aliased(NamespaceEdge) for _ in range(depth - 1)]
+        query = select(edges[0].parent_namespace_id).select_from(edges[0])
+        for i, edge in enumerate(edges):
+            child = aliased(Namespace)
+            if i:
+                query = query.join(
+                    edge, edge.parent_namespace_id == edges[i - 1].child_namespace_id
+                )
+            query = (
+                query.join(child, child.id == edge.child_namespace_id)
+                .where(child.category.is_distinct_from("external"))
+                .add_columns(edge.alias, edge.child_namespace_id)
+            )
+        top, *rest = (await session.execute(query.limit(1))).one()
+        namespace_ids = [top, *rest[1::2]]
+        aliases: list[str | None] = [*rest[0::2], None]
+        modes = [
+            Mode(namespace_id=ns, name=cern_login, description="d", created_by=cern_login)
+            for ns in namespace_ids
+        ]
+        changeset = Changeset(created_by=cern_login)
+        session.add_all([*modes, changeset])
+        await session.flush()
+        for mode, alias in zip(modes, aliases, strict=True):
+            session.add(
+                StagedEdit(
+                    changeset_id=changeset.id,
+                    mode_id=mode.id,
+                    base_key_id=None,
+                    expected_version=1,
+                    proposed_payload="v1" if alias is None else None,
+                    proposed_children=None if alias is None else {alias: None},
+                    comment="seed",
+                    validation_status="skipped",
+                )
+            )
+        await session.commit()
+        mode_ids = [mode.id for mode in modes]
+
+    async with session_factory() as session:
+        await commit_changeset(request, session, BackgroundTasks())
+
+    async with session_factory() as session:
+        rows = {
+            mode_id: (key_id, subsystem, namespace)
+            for mode_id, key_id, subsystem, namespace in (
+                await session.execute(
+                    select(Mode.id, Key.id, Subsystem.name, Namespace.name)
+                    .join(Key, Key.mode_id == Mode.id)
+                    .join(Namespace, Namespace.id == Mode.namespace_id)
+                    .join(Subsystem, Subsystem.id == Namespace.subsystem_id)
+                    .where(Mode.id.in_(mode_ids))
+                )
+            ).tuples()
+        }
+    return [_Level(m, *rows[m], alias) for m, alias in zip(mode_ids, aliases, strict=True)]
+
+
+def _edit_in(
+    level: _Level,
+    cern_login: str,
+    proposed_payload: str | None = None,
+    proposed_children: dict[str, int | None] | None = None,
+) -> StagedEditIn:
+    return StagedEditIn(
+        subsystem_name=level.subsystem,
+        namespace_name=level.namespace,
+        mode_name=cern_login,
+        base_version=1,
+        proposed_payload=proposed_payload,
+        proposed_children=proposed_children,
+        comment="edit",
+    )
+
+
+async def _open_edits(session: AsyncSession, cern_login: str) -> dict[int, StagedEdit]:
+    rows = await session.scalars(
+        select(StagedEdit)
+        .join(Changeset, Changeset.id == StagedEdit.changeset_id)
+        .where(Changeset.created_by == cern_login, Changeset.committed_at.is_(None))
+    )
+    return {edit.mode_id: edit for edit in rows}
+
+
+async def _stage_child_and_take_it(
+    session_factory: async_sessionmaker[AsyncSession], cern_login: str, chain: list[_Level]
+) -> int:
+    """Stages the leaf's v2 with every level above taking it; returns the leaf edit's id."""
+    *parents, leaf = chain
+    async with session_factory() as session:
+        await stage_edits(
+            [
+                _edit_in(leaf, cern_login, proposed_payload="v2"),
+                *(_edit_in(p, cern_login, proposed_children={p.alias: None}) for p in parents),
+            ],
+            _superuser_request(cern_login),
+            session,
+        )
+        return (await _open_edits(session, cern_login))[leaf.mode_id].id
+
+
+@pytest.mark.db
+def test_restaging_a_child_to_its_base_drops_a_parent_back_at_its_base(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_restage"
+
+    async def run() -> dict[int, StagedEdit]:
+        chain = await _committed_chain(session_factory, cern_login, 2)
+        _ = await _stage_child_and_take_it(session_factory, cern_login, chain)
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(chain[-1], cern_login, proposed_payload="v1")],
+                _superuser_request(cern_login),
+                session,
+            )
+            return await _open_edits(session, cern_login)
+
+    assert asyncio.run(run()) == {}
+
+
+@pytest.mark.db
+def test_a_parent_taking_a_child_dropped_in_the_same_request_is_reset(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_same_request"
+
+    async def run() -> dict[int, StagedEdit]:
+        parent, leaf = await _committed_chain(session_factory, cern_login, 2)
+        assert parent.alias is not None
+        async with session_factory() as session:
+            await stage_edits(
+                [
+                    _edit_in(leaf, cern_login, proposed_payload="v1"),
+                    _edit_in(parent, cern_login, proposed_children={parent.alias: None}),
+                ],
+                _superuser_request(cern_login),
+                session,
+            )
+            return await _open_edits(session, cern_login)
+
+    assert asyncio.run(run()) == {}
+
+
+@pytest.mark.db
+def test_a_parent_taking_a_dropped_child_pins_the_childs_base(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_pins_base"
+    request = _superuser_request(cern_login)
+
+    async def run() -> tuple[str, int, list[dict[str, object] | None]]:
+        parent, leaf = await _committed_chain(session_factory, cern_login, 2)
+        assert parent.alias is not None
+        async with session_factory() as session:
+            await stage_edits([_edit_in(leaf, cern_login, proposed_payload="v2")], request, session)
+        async with session_factory() as session:
+            await commit_changeset(request, session, BackgroundTasks())
+        async with session_factory() as session:
+            await stage_edits(
+                [
+                    _edit_in(leaf, cern_login, proposed_payload="v2").model_copy(
+                        update={"base_version": 2}
+                    ),
+                    _edit_in(parent, cern_login, proposed_children={parent.alias: None}),
+                ],
+                request,
+                session,
+            )
+            leaf_v2 = await session.scalar(
+                select(Key.id).where(Key.mode_id == leaf.mode_id, Key.version == 2)
+            )
+            assert leaf_v2 is not None
+            edits = await _open_edits(session, cern_login)
+            return parent.alias, leaf_v2, [edit.proposed_children for edit in edits.values()]
+
+    alias, leaf_v2, children = asyncio.run(run())
+    assert children == [{alias: leaf_v2}]
+
+
+@pytest.mark.db
+def test_discarding_a_child_edit_cascades_through_dropped_parents(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_cascade"
+
+    async def run() -> dict[int, StagedEdit]:
+        chain = await _committed_chain(session_factory, cern_login, 3)
+        child_edit_id = await _stage_child_and_take_it(session_factory, cern_login, chain)
+        async with session_factory() as session:
+            await discard_edit(child_edit_id, _superuser_request(cern_login), session)
+        async with session_factory() as session:
+            return await _open_edits(session, cern_login)
+
+    assert asyncio.run(run()) == {}
+
+
+@pytest.mark.db
+def test_stage_edits_keeps_a_submitted_none_with_nothing_staged_below(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_submitted"
+
+    async def run() -> tuple[str | None, dict[int, StagedEdit]]:
+        parent, _ = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(parent, cern_login, proposed_children={parent.alias: None})],
+                _superuser_request(cern_login),
+                session,
+            )
+            return parent.alias, await _open_edits(session, cern_login)
+
+    alias, edits = asyncio.run(run())
+    assert [edit.proposed_children for edit in edits.values()] == [{alias: None}]
+
+
+async def _staged_fork_taking_the_child(
+    session_factory: async_sessionmaker[AsyncSession],
+    cern_login: str,
+    chain: list[_Level],
+    base_key_id: int | None = None,  # set: the fork is a copy of the parent at this base
+) -> tuple[int, StagedEdit]:
+    """Stages leaf v2 and a fork of its parent taking it; returns the leaf edit id and the fork."""
+    parent, child = chain
+    child_edit_id = await _stage_child_and_take_it(session_factory, cern_login, chain)
+    async with session_factory() as session:
+        namespace_id = await session.scalar(
+            select(Mode.namespace_id).where(Mode.id == parent.mode_id)
+        )
+        assert namespace_id is not None
+        fork = Mode(
+            namespace_id=namespace_id,
+            name=f"{cern_login}_copy",
+            description="d",
+            created_by=cern_login,
+        )
+        session.add(fork)
+        await session.flush()
+        fork_edit = StagedEdit(
+            changeset_id=(await _open_edits(session, cern_login))[child.mode_id].changeset_id,
+            mode_id=fork.id,
+            base_key_id=base_key_id,
+            copied_from_key_id=parent.key_id,
+            expected_version=1,
+            proposed_children={parent.alias: None},
+            comment="fork",
+            validation_status="passed",
+        )
+        session.add(fork_edit)
+        await session.commit()
+    return child_edit_id, fork_edit
+
+
+@pytest.mark.db
+def test_reset_points_a_fork_at_its_sources_child(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_fork"
+
+    async def run() -> tuple[list[_Level], StagedEdit]:
+        chain = await _committed_chain(session_factory, cern_login, 2)
+        child_edit_id, fork_edit = await _staged_fork_taking_the_child(
+            session_factory, cern_login, chain
+        )
+        async with session_factory() as session:
+            await discard_edit(child_edit_id, _superuser_request(cern_login), session)
+        async with session_factory() as session:
+            return chain, (await _open_edits(session, cern_login))[fork_edit.mode_id]
+
+    (parent, child), after = asyncio.run(run())
+    assert after.proposed_children == {parent.alias: child.key_id}
+    assert after.validation_status == "passed"
+
+
+@pytest.mark.db
+def test_reset_points_at_a_child_the_changeset_retires(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_retired"
+
+    async def run() -> tuple[list[_Level], StagedEdit]:
+        chain = await _committed_chain(session_factory, cern_login, 2)
+        child_edit_id, fork_edit = await _staged_fork_taking_the_child(
+            session_factory, cern_login, chain
+        )
+        async with session_factory() as session:
+            session.add(
+                StagedDecommission(
+                    changeset_id=fork_edit.changeset_id,
+                    key_id=chain[-1].key_id,
+                    decommissioned=True,
+                )
+            )
+            await session.commit()
+        async with session_factory() as session:
+            await discard_edit(child_edit_id, _superuser_request(cern_login), session)
+        async with session_factory() as session:
+            return chain, (await _open_edits(session, cern_login))[fork_edit.mode_id]
+
+    (parent, child), fork = asyncio.run(run())
+    assert fork.proposed_children == {parent.alias: child.key_id}
+
+
+@pytest.mark.db
+def test_reset_points_a_copy_at_its_sources_child_not_the_targets(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_copy"
+
+    async def run() -> tuple[list[_Level], StagedEdit]:
+        chain = await _committed_chain(session_factory, cern_login, 2)
+        # The leaf key has no children, so it stands in for a target tip lacking the alias
+        child_edit_id, copy_edit = await _staged_fork_taking_the_child(
+            session_factory, cern_login, chain, base_key_id=chain[-1].key_id
+        )
+        async with session_factory() as session:
+            await discard_edit(child_edit_id, _superuser_request(cern_login), session)
+        async with session_factory() as session:
+            return chain, (await _open_edits(session, cern_login))[copy_edit.mode_id]
+
+    (parent, child), copy = asyncio.run(run())
+    assert copy.proposed_children == {parent.alias: child.key_id}
+
+
 @pytest.mark.db
 def test_resolve_bases_restages_onto_a_forked_modes_own_edit(
     session_factory: async_sessionmaker[AsyncSession],
@@ -408,15 +763,7 @@ def test_restaging_a_fresh_fork_back_to_its_source_keeps_it_staged(
     session_factory: async_sessionmaker[AsyncSession],
 ):
     cern_login = "fork_noop"
-    request = SimpleNamespace(
-        state=SimpleNamespace(
-            claims={
-                "cern_upn": cern_login,
-                "name": cern_login,
-                "resource_access": {"keytree": {"roles": ["keytree_superuser"]}},
-            }
-        )
-    )
+    request = _superuser_request(cern_login)
 
     async def run() -> int | None:
         async with session_factory() as session:
@@ -690,15 +1037,7 @@ def test_build_key_children_raises_on_unknown_concrete_key_id():
 def test_stage_edits_rejects_two_edits_for_the_same_mode(
     session_factory: async_sessionmaker[AsyncSession],
 ):
-    request = SimpleNamespace(
-        state=SimpleNamespace(
-            claims={
-                "cern_upn": "dup_mode",
-                "name": "dup_mode",
-                "resource_access": {"keytree": {"roles": ["keytree_superuser"]}},
-            }
-        )
-    )
+    request = _superuser_request("dup_mode")
     edits = [
         StagedEditIn(
             subsystem_name="cms_run",

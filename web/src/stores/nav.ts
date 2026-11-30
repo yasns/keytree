@@ -18,8 +18,7 @@ export type BundleRoot = {
   name: string
   mode: string
   version: number
-  // true when `version` is the mode's staged edit, not a committed key
-  pending: boolean
+  pending: boolean // true when `version` is the mode's staged edit, not a committed key
 }
 
 async function catch404<T>(p: Promise<T>, fallback: T): Promise<T> {
@@ -39,8 +38,7 @@ export function childLocator(child: KeyChildMetaOut): BundleRoot | undefined {
     name: child.namespace_name,
     mode: child.mode_name,
     version: child.version,
-    // no key id means the version this changeset will produce
-    pending: child.id === null,
+    pending: child.id === null, // no key id means the version this changeset will produce
   }
 }
 
@@ -112,7 +110,7 @@ export const useNavStore = defineStore('nav', () => {
   const preDiffLocation = ref<string | null>(null)
 
   watch(bundleRoot, (next, prev) => {
-    // same key, only version/pending relabeled: open path stays valid
+    // re-resolve path with same key, only version/pending relabeled
     if (
       next &&
       prev &&

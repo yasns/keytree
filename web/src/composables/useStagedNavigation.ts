@@ -26,11 +26,6 @@ export function useStagedNavigation() {
     void router.replace({ ...keyRoute(subsystem, name, mode, 'pending'), query: route.query })
   }
 
-  /** Falls back off the pending route. */
-  function backToVersion(subsystem: string, name: string, mode: string, version: number) {
-    void router.replace({ ...keyRoute(subsystem, name, mode, version), query: route.query })
-  }
-
   /** Where a save lands: on its own pending route when no ancestor can carry it, else recorded in the open bundle path. */
   function routeStaged(
     subsystem: string,
@@ -47,19 +42,18 @@ export function useStagedNavigation() {
     if (edit) nav.markPathStaged(depth - 1, edit.expected_version)
   }
 
-  /** What a save actually staged; `left` marks a no-op re-stage that fell back off the pending route. */
+  /** What a save actually staged. */
   function afterStage(
     subsystem: string,
     name: string,
     mode: string,
-    version: number,
-    pending: boolean,
-  ): { edit: StagedEditOut | undefined; left: boolean } {
+    pending: boolean, // read before staging: the parent may derive it from the edit the save drops
+  ): StagedEditOut | undefined {
     const edit = changes.stagedForMode(subsystem, name, mode)
-    const left = pending && !edit
-    if (left) backToVersion(subsystem, name, mode, version)
+    if (pending && !edit)
+      snackbar.notify(`No changes left on "${mode}", so its pending version was removed`)
     else snackbar.notify(`Saved "${mode}"`, 'success')
-    return { edit, left }
+    return edit
   }
 
   return { navigateToStaged, routeStaged, afterStage }

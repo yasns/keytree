@@ -16,6 +16,7 @@ from app.db.models import (
     Key,
     Mode,
     Namespace,
+    NamespaceEdge,
     StagedArchival,
     StagedDecommission,
     StagedEdit,
@@ -526,11 +527,12 @@ async def stage_edits(
     base_payloads, base_children = await key_ancestry(base_ids, session)
 
     for edit_in, base in zip(edits, bases, strict=True):
-        # Re-staging to the committed base undoes the edit; a fresh fork has no base, so it stays.
-        if (
-            base.base_key_id is not None
-            and edit_in.proposed_payload == base_payloads.get(base.base_key_id)
-            and (edit_in.proposed_children or {}) == base_children.get(base.base_key_id, {})
+        if _is_noop(
+            base.base_key_id,
+            edit_in.proposed_payload,
+            edit_in.proposed_children,
+            base_payloads,
+            base_children,
         ):
             continue
         session.add(
@@ -547,6 +549,10 @@ async def stage_edits(
             )
         )
 
+    await session.flush()
+    await _reset_dangling_children(
+        changeset.id, session, {base.mode_id: base.base_key_id for base in bases}
+    )
     await session.commit()
     return await changeset_out(changeset, session)
 
@@ -767,6 +773,117 @@ async def copy_to_mode(body: CopyIn, request: Request, session: SessionDep) -> C
     return await changeset_out(changeset, session)
 
 
+def _is_noop(
+    base_key_id: int | None,
+    payload: object,
+    children: object,
+    base_payloads: dict[int, str | None],
+    base_children: dict[int, dict[str, int]],
+) -> bool:
+    """An edit back at its committed base undoes itself; a fresh fork has no base, so it stays."""
+    return (
+        base_key_id is not None
+        and payload == base_payloads.get(base_key_id)
+        and (children or {}) == base_children.get(base_key_id, {})
+    )
+
+
+async def _reset_dangling_children(
+    changeset_id: int, session: SessionDep, submitted: dict[int, int | None] | None = None
+) -> None:
+    """Points `None` children whose namespace has nothing staged back at the base's child."""
+    submitted = submitted or {}
+    submitted_keys: dict[int, int | None] = {}  # namespace -> base key of its submitted edit
+    if submitted:
+        mode_rows = await session.execute(
+            select(Mode.id, Mode.namespace_id).where(Mode.id.in_(submitted))
+        )
+        submitted_keys = {namespace_id: submitted[mode_id] for mode_id, namespace_id in mode_rows}
+    while True:
+        rows = (
+            (
+                await session.execute(
+                    select(StagedEdit, Mode.namespace_id)
+                    .join(Mode, Mode.id == StagedEdit.mode_id)
+                    .where(StagedEdit.changeset_id == changeset_id)
+                )
+            )
+            .tuples()
+            .all()
+        )
+        staged_namespaces = {namespace_id for _, namespace_id in rows}
+        edges = {
+            (parent, alias): child
+            for parent, alias, child in (
+                await session.execute(
+                    select(
+                        NamespaceEdge.parent_namespace_id,
+                        NamespaceEdge.alias,
+                        NamespaceEdge.child_namespace_id,
+                    ).where(NamespaceEdge.parent_namespace_id.in_(staged_namespaces))
+                )
+            ).tuples()
+        }
+        dangling: list[tuple[StagedEdit, dict[str, int | None]]] = []
+        for edit, namespace_id in rows:
+            kept = edit.mode_id in submitted  # commit reports its other dangling children
+            children = cast("dict[str, int | None]", edit.proposed_children or {})
+            targets = {
+                alias: target
+                for alias, key_id in children.items()
+                if key_id is None
+                and (target := edges.get((namespace_id, alias))) not in staged_namespaces
+                and (not kept or target in submitted_keys)
+            }
+            if targets:
+                dangling.append((edit, targets))
+        if not dangling:
+            return
+        base_ids = {
+            key_id
+            for edit, _ in dangling
+            for key_id in (edit.copied_from_key_id, edit.base_key_id)
+            if key_id is not None
+        }
+        base_payloads, base_children = await key_ancestry(base_ids, session)
+        replacements: list[StagedEdit] = []
+        for edit, targets in dangling:
+            base_id = edit.copied_from_key_id or edit.base_key_id
+            base = base_children.get(base_id, {}) if base_id is not None else {}
+            children = cast("dict[str, int | None]", dict(edit.proposed_children))
+            for alias, target in targets.items():
+                if (pinned := submitted_keys.get(target)) is not None:  # child dropped as a no-op
+                    children[alias] = pinned
+                elif alias in base:
+                    children[alias] = base[alias]
+                else:
+                    del children[alias]
+            if _is_noop(
+                edit.base_key_id, edit.proposed_payload, children, base_payloads, base_children
+            ):
+                continue
+            replacements.append(
+                StagedEdit(
+                    changeset_id=edit.changeset_id,
+                    mode_id=edit.mode_id,
+                    base_key_id=edit.base_key_id,
+                    copied_from_key_id=edit.copied_from_key_id,
+                    expected_version=edit.expected_version,
+                    proposed_payload=edit.proposed_payload,
+                    proposed_children=children,
+                    comment=edit.comment,
+                    validation_status=edit.validation_status,
+                )
+            )
+        _ = await session.execute(
+            delete(StagedEdit).where(StagedEdit.id.in_({edit.id for edit, _ in dangling}))
+        )
+        session.add_all(replacements)
+        await session.flush()
+        if len(replacements) == len(dangling):
+            return
+
+
 async def _delete_orphan_modes(cern_login: str, session: SessionDep) -> None:
     """Modes created while forking that no longer have any staged or committed content."""
     _ = await session.execute(
@@ -808,6 +925,7 @@ async def discard_edit(edit_id: int, request: Request, session: SessionDep) -> N
     row = result.first()
     if row is None:
         raise HTTPException(status_code=404, detail="staged edit not found")
+    await _reset_dangling_children(changeset.id, session)
     if row[0] is None:  # was a fork's v1 edit: its mode may now be orphaned
         await _delete_orphan_modes(cern_login, session)
     await session.commit()
