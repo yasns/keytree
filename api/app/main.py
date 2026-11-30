@@ -7,7 +7,9 @@ from contextlib import asynccontextmanager
 
 import tsgauth.fastapi as tsgauth
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from psycopg.errors import DeadlockDetected
+from sqlalchemy.exc import OperationalError
 
 from .config import settings
 from .db.base import engine
@@ -41,6 +43,16 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 tsgauth.setup_app(app, secret_key=settings.secret_key)
+
+
+@app.exception_handler(OperationalError)
+async def deadlock_conflict(request: Request, exc: OperationalError) -> JSONResponse:
+    """Overlapping commits can deadlock on their row locks; the loser can simply retry."""
+    if not isinstance(exc.orig, DeadlockDetected):
+        raise exc
+    return JSONResponse(
+        status_code=409, content={"detail": "a concurrent change got in the way, retry"}
+    )
 
 
 @app.middleware("http")

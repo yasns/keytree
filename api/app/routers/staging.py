@@ -371,6 +371,8 @@ async def retired_key_labels(
             (StagedArchival.changeset_id == changeset_id) & (StagedArchival.mode_id == Key.mode_id),
         )
         .where(Key.id.in_(key_ids))
+        # Holds off a concurrent retirement until this transaction ends
+        .with_for_update(read=True, of=[Key, Mode])
     )
     labels = []
     for label, decommissioned_at, staged_dec, archived_at, staged_arch in rows.tuples():
@@ -494,13 +496,13 @@ async def _resolve_bases(
         )
         mode_ids_by_name = {(s, n, m): mode_id for s, n, m, mode_id in rows.tuples()}
 
-    keyless_mode_ids = set(mode_ids_by_name.values())
+    mode_ids = {key.mode_id for key in keys.values()} | set(mode_ids_by_name.values())
     own_edits: dict[int, StagedEdit] = {}
-    if keyless_mode_ids:
+    if mode_ids:
         rows = await session.execute(
             select(StagedEdit).where(
                 StagedEdit.changeset_id == changeset_id,
-                StagedEdit.mode_id.in_(keyless_mode_ids),
+                StagedEdit.mode_id.in_(mode_ids),
             )
         )
         own_edits = {edit.mode_id: edit for edit in rows.scalars()}
@@ -510,17 +512,20 @@ async def _resolve_bases(
     bases: list[_ResolvedBase] = []
     for edit_in, locator in zip(edits, locators, strict=True):
         key = keys.get(locator)
-        if key is not None:
-            bases.append(_ResolvedBase(key.mode_id, key.id, tips[key.mode_id][1] + 1, None))
-            continue
         key_name = (edit_in.subsystem_name, edit_in.namespace_name, edit_in.mode_name)
-        mode_id = mode_ids_by_name.get(key_name)
+        mode_id = key.mode_id if key is not None else mode_ids_by_name.get(key_name)
         own = own_edits.get(mode_id) if mode_id is not None else None
-        if mode_id is None or own is None or own.expected_version != edit_in.base_version:
+        # A key on the pending version was committed elsewhere: keep the staged base so it conflicts
+        if own is not None and own.expected_version == edit_in.base_version:
+            bases.append(
+                _ResolvedBase(
+                    own.mode_id, own.base_key_id, own.expected_version, own.copied_from_key_id
+                )
+            )
+        elif key is not None:
+            bases.append(_ResolvedBase(key.mode_id, key.id, tips[key.mode_id][1] + 1, None))
+        else:
             raise HTTPException(status_code=404, detail="key not found")
-        bases.append(
-            _ResolvedBase(mode_id, own.base_key_id, own.expected_version, own.copied_from_key_id)
-        )
     return bases
 
 

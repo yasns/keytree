@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
+from psycopg.errors import DeadlockDetected
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -22,13 +23,17 @@ from app.db.models import (
     StagedEdit,
     Subsystem,
 )
+from app.main import deadlock_conflict
+from app.routers import commit as commit_module
 from app.routers.commit import (
     _build_key_children,
     _build_keys,
+    _commit_rows,
     _CommitRow,
     _conflicts,
     _rebased_edits,
     commit_changeset,
+    rebase_changeset,
 )
 from app.routers.namespaces import get_namespace
 from app.routers.staging import (
@@ -46,6 +51,7 @@ from app.routers.staging import (
     discard_edit,
     fork_mode,
     open_changeset,
+    retired_key_labels,
     stage_edits,
 )
 from app.routers.user import upsert_app_user
@@ -281,6 +287,84 @@ def test_open_changeset_blocks_a_concurrent_writer_until_released(
                 await open_changeset("locker", waiter)
 
     asyncio.run(run())
+
+
+@pytest.mark.db
+def test_commit_checks_hold_off_a_concurrent_retirement(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "retire_race"
+
+    async def run() -> None:
+        _, leaf = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(leaf, cern_login, proposed_payload="v2")],
+                _superuser_request(cern_login),
+                session,
+            )
+            changeset = await open_changeset(cern_login, session)
+            assert changeset is not None
+            changeset_id = changeset.id
+
+        retirements = [
+            (
+                "UPDATE mode SET archived_at = now(), archived_by = :login WHERE id = :id",
+                leaf.mode_id,
+            ),
+            (
+                "UPDATE key SET decommissioned_at = now(), decommissioned_by = :login"
+                " WHERE id = :id",
+                leaf.key_id,
+            ),
+        ]
+        for statement, row_id in retirements:
+            async with session_factory() as holder, session_factory() as waiter:
+                await _commit_rows(changeset_id, holder)
+                await retired_key_labels({leaf.key_id}, changeset_id, holder)
+                await waiter.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                with pytest.raises(OperationalError):
+                    await waiter.execute(text(statement), {"login": cern_login, "id": row_id})
+
+    asyncio.run(run())
+
+
+def test_a_deadlock_reads_as_a_retryable_conflict():
+    error = OperationalError("SELECT 1", {}, DeadlockDetected("deadlock detected"))
+
+    response = asyncio.run(deadlock_conflict(SimpleNamespace(), error))
+
+    assert response.status_code == 409
+
+
+@pytest.mark.db
+def test_a_failing_notification_still_reports_the_commit(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+):
+    cern_login = "notify_fails"
+
+    async def failing_context(*_: object) -> None:
+        raise RuntimeError("recipient lookup failed")
+
+    async def run() -> tuple[bool, list[int]]:
+        _, leaf = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(leaf, cern_login, proposed_payload="v2")],
+                _superuser_request(cern_login),
+                session,
+            )
+        monkeypatch.setattr(commit_module.settings, "smtp_host", "smtp.example")
+        monkeypatch.setattr(commit_module, "_notification_context", failing_context)
+        async with session_factory() as session:
+            await commit_changeset(_superuser_request(cern_login), session, BackgroundTasks())
+        async with session_factory() as session:
+            versions = await session.scalars(
+                select(Key.version).where(Key.mode_id == leaf.mode_id).order_by(Key.version)
+            )
+            return await open_changeset(cern_login, session) is not None, list(versions)
+
+    assert asyncio.run(run()) == (False, [1, 2])
 
 
 async def _forked_mode(
@@ -956,6 +1040,92 @@ def test_resolve_bases_restages_onto_a_forked_modes_own_edit(
     assert base.base_key_id is None
     assert base.expected_version == 1
     assert base.copied_from_key_id is None
+
+
+@pytest.mark.db
+def test_restaging_a_pending_version_taken_by_another_commit_still_conflicts(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "restage_taken"
+    other_request = _superuser_request(f"{cern_login}_other")
+
+    async def run() -> object:
+        _, leaf = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(leaf, cern_login, proposed_payload="mine")],
+                _superuser_request(cern_login),
+                session,
+            )
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(leaf, cern_login, proposed_payload="theirs")], other_request, session
+            )
+        async with session_factory() as session:
+            await commit_changeset(other_request, session, BackgroundTasks())
+        async with session_factory() as session:
+            await stage_edits(
+                [
+                    _edit_in(leaf, cern_login, proposed_payload="mine, tweaked").model_copy(
+                        update={"base_version": 2}
+                    )
+                ],
+                _superuser_request(cern_login),
+                session,
+            )
+        async with session_factory() as session:
+            with pytest.raises(HTTPException) as exc_info:
+                await commit_changeset(_superuser_request(cern_login), session, BackgroundTasks())
+        return exc_info.value
+
+    error = asyncio.run(run())
+    assert isinstance(error, HTTPException)
+    assert error.status_code == 409
+    assert [(c["base_version"], c["expected_version"], c["tip_version"]) for c in error.detail] == [
+        (1, 2, 2)
+    ]
+
+
+@pytest.mark.db
+def test_rebase_moves_a_conflicted_edit_onto_the_new_tip_and_commits(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "rebase_taken"
+    request = _superuser_request(cern_login)
+    other_request = _superuser_request(f"{cern_login}_other")
+
+    async def run() -> tuple[int, int, int, list[tuple[int, str | None]]]:
+        _, leaf = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(leaf, cern_login, proposed_payload="mine")], request, session
+            )
+        async with session_factory() as session:
+            await stage_edits(
+                [_edit_in(leaf, cern_login, proposed_payload="theirs")], other_request, session
+            )
+        async with session_factory() as session:
+            await commit_changeset(other_request, session, BackgroundTasks())
+        async with session_factory() as session:
+            [edit] = (await rebase_changeset(request, session)).edits
+        async with session_factory() as session:
+            await commit_changeset(request, session, BackgroundTasks())
+        async with session_factory() as session:
+            versions = await session.execute(
+                select(Key.version, Key.payload)
+                .where(Key.mode_id == leaf.mode_id)
+                .order_by(Key.version)
+            )
+            assert edit.based_on is not None
+            return (
+                edit.based_on.version,
+                edit.expected_version,
+                list(versions.tuples()),
+            )
+
+    based_on, expected, versions = asyncio.run(run())
+    assert (based_on, expected) == (2, 3)
+    assert versions == [(1, "v1"), (2, "theirs"), (3, "mine")]
 
 
 @pytest.mark.db

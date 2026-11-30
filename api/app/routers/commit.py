@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from typing import NamedTuple, cast
 
@@ -45,6 +46,8 @@ from app.routers.staging import (
     open_changeset,
     retired_key_labels,
 )
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/commit",
@@ -337,6 +340,8 @@ async def _commit_rows(changeset_id: int, session: SessionDep) -> list[_CommitRo
         )
         .outerjoin(tip_versions, tip_versions.c.mode_id == StagedEdit.mode_id)
         .where(StagedEdit.changeset_id == changeset_id)
+        # Holds off a concurrent archival until this transaction ends
+        .with_for_update(of=Mode)
     )
     return [_CommitRow(*row) for row in result.tuples()]
 
@@ -494,23 +499,29 @@ async def commit_changeset(
 
     await session.commit()
 
-    if settings.smtp_host:
+    if not settings.smtp_host:
+        return
+    # Best-effort: the commit has already landed
+    try:
         recipients, subsystem_display_names = await _notification_context(wanted, session)
-        if recipients:
-            entries = await _notification_entries(
-                rows, keys, archivals, archival_ctx, decommissions, decommission_ctx, session
-            )
-            if entries:
-                author = await session.get(AppUser, cern_login)
-                background.add_task(
-                    send_all,
-                    build_mails(
-                        author.display_name if author else cern_login,
-                        cern_login,
-                        author.email if author else None,
-                        committed_at,
-                        entries,
-                        recipients,
-                        subsystem_display_names,
-                    ),
-                )
+        if not recipients:
+            return
+        entries = await _notification_entries(
+            rows, keys, archivals, archival_ctx, decommissions, decommission_ctx, session
+        )
+        if not entries:
+            return
+        author = await session.get(AppUser, cern_login)
+        mails = build_mails(
+            author.display_name if author else cern_login,
+            cern_login,
+            author.email if author else None,
+            committed_at,
+            entries,
+            recipients,
+            subsystem_display_names,
+        )
+    except Exception:
+        log.exception("commit notification failed")
+        return
+    background.add_task(send_all, mails)
