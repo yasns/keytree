@@ -123,6 +123,7 @@ let baseValue = ''
 let modelFormat: string | null | undefined
 let loadToken = 0
 let markerListener: monaco.IDisposable | undefined
+let lastEditAt = 0
 
 const isYaml = computed(() => languageFor(format) === 'yaml')
 const markers = ref<monaco.editor.IMarker[]>([])
@@ -161,6 +162,7 @@ onMounted(() => {
   })
   editor.onDidChangeModelContent(() => {
     dirty.value = editor!.getValue() !== baseValue
+    lastEditAt = Date.now()
   })
   markerListener = monaco.editor.onDidChangeMarkers((uris) => {
     const model = editor?.getModel()
@@ -232,13 +234,19 @@ watch(staged, () => {
   if (!dirty.value) resetToBaseline()
 })
 
-// Reads markers as of now; saving within the yaml worker's validation debounce can miss errors just typed.
-function validationStatus(): 'skipped' | 'passed' | 'failed' {
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function validationStatus(): Promise<'skipped' | 'passed' | 'failed'> {
   if (!isYaml.value) return 'skipped'
+  const debounce = lastEditAt + 500 - Date.now() // yaml markers update 500ms after the last edit
+  if (debounce > 0) {
+    await sleep(debounce)
+    await Promise.race([markersSettled(), sleep(500)])
+  }
   return markers.value.length > 0 ? 'failed' : 'passed'
 }
 
-function baseEdit(comment: string) {
+async function baseEdit(comment: string) {
   return {
     subsystem_name: subsystem,
     namespace_name: name,
@@ -246,13 +254,13 @@ function baseEdit(comment: string) {
     base_version: version,
     proposed_payload: editor!.getValue(),
     comment,
-    validation_status: validationStatus(),
+    validation_status: await validationStatus(),
   }
 }
 
 async function save(comment: string) {
   const wasPending = pending
-  await changes.stage([baseEdit(comment)])
+  await changes.stage([await baseEdit(comment)])
   const edit = afterStage(subsystem, name, mode, wasPending)
   resetToBaseline()
   if (wasPending) return
@@ -266,7 +274,7 @@ async function saveAndQueue(comment: string) {
 
 async function fork(newModeName: string, description: string) {
   await changes.fork({
-    ...baseEdit(description),
+    ...(await baseEdit(description)),
     new_mode_name: newModeName,
     description,
   })
@@ -275,7 +283,7 @@ async function fork(newModeName: string, description: string) {
 }
 
 async function copyTo(targetMode: string, comment: string) {
-  await changes.copyTo({ ...baseEdit(comment), target_mode_name: targetMode })
+  await changes.copyTo({ ...(await baseEdit(comment)), target_mode_name: targetMode })
   resetToBaseline()
   await navigateToStaged(subsystem, name, targetMode, `Copied to mode "${targetMode}"`)
 }
