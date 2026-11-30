@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import ColumnElement, Select, delete, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 from tsgauth.fastapi import JWTBearerClaims
 
 from app.authz import require_writable
@@ -23,6 +23,7 @@ from app.db.models import (
     Subsystem,
 )
 from app.routers.keys import key_ancestry, key_or_404, keys_by_locator
+from app.routers.namespaces import visible_to
 from app.routers.user import upsert_app_user
 
 router = APIRouter(
@@ -32,14 +33,19 @@ router = APIRouter(
 )
 
 
+class PendingChild(BaseModel):
+    mode_name: str
+    """Mode of the alias's namespace whose version this changeset produces."""
+
+
 class StagedEditIn(BaseModel):
     subsystem_name: str
     namespace_name: str
     mode_name: str
     base_version: int
     proposed_payload: str | None = None
-    proposed_children: dict[str, int | None] | None = None
-    """alias -> child key id, or None if this changeset should produce the key."""
+    proposed_children: dict[str, int | PendingChild] | None = None
+    """alias -> child key id, or the mode whose staged version fills it."""
     comment: str
     validation_status: Literal["skipped", "passed", "failed"] = "skipped"
 
@@ -86,7 +92,7 @@ class StagedEditOut(BaseModel):
     visible: bool
     """False for edits on external leaf namespaces, which the UI hides from the changes list."""
     proposed_payload: str | None
-    proposed_children: dict[str, ProposedChildOut | None] | None
+    proposed_children: dict[str, ProposedChildOut | PendingChild] | None
     copied_from: ProposedChildOut | None
     based_on: ProposedChildOut | None
     """The fork/copy source, or its previous version otherwise."""
@@ -127,20 +133,35 @@ _ArchivalRow = tuple[StagedArchival, str, str, str]
 _DecommissionRow = tuple[StagedDecommission, str, str, str, int, str]
 
 
-def _concrete_children(proposed_children: object) -> set[int]:
-    """Child key ids actually pinned; a `None` value means this changeset supplies that child."""
-    children = cast("dict[str, int | None]", proposed_children or {})
-    return {key_id for key_id in children.values() if key_id is not None}
+StoredChildren = dict[str, int | dict[str, int]]
+"""alias -> child key id, or {"mode_id": ...} for the version this changeset stages on that mode."""
+
+
+def concrete_children(proposed_children: object) -> set[int]:
+    """Child key ids actually pinned."""
+    children = cast(StoredChildren, proposed_children or {})
+    return {child for child in children.values() if isinstance(child, int)}
+
+
+def pending_children(proposed_children: object) -> dict[str, int]:
+    """alias -> mode id, for pending children only."""
+    children = cast(StoredChildren, proposed_children or {})
+    return {alias: child["mode_id"] for alias, child in children.items() if isinstance(child, dict)}
 
 
 def _build_children(
-    proposed_children: object, child_modes: dict[int, ProposedChildOut]
-) -> dict[str, ProposedChildOut | None] | None:
+    proposed_children: object,
+    child_modes: dict[int, ProposedChildOut],
+    mode_names: dict[int, str],
+) -> dict[str, ProposedChildOut | PendingChild] | None:
     if proposed_children is None:
         return None
-    children = cast("dict[str, int | None]", proposed_children)
+    children = cast(StoredChildren, proposed_children)
     return {
-        alias: None if key_id is None else child_modes[key_id] for alias, key_id in children.items()
+        alias: child_modes[child]
+        if isinstance(child, int)
+        else PendingChild(mode_name=mode_names[child["mode_id"]])
+        for alias, child in children.items()
     }
 
 
@@ -148,6 +169,7 @@ def _build_changeset(
     changeset: Changeset,
     rows: list[_EditRow],
     child_modes: dict[int, ProposedChildOut],
+    mode_names: dict[int, str],
     archival_rows: list[_ArchivalRow],
     decommission_rows: list[_DecommissionRow],
 ) -> ChangesetOut:
@@ -190,7 +212,7 @@ def _build_changeset(
                 category=category,
                 visible=category != "external",
                 proposed_payload=edit.proposed_payload,
-                proposed_children=_build_children(edit.proposed_children, child_modes),
+                proposed_children=_build_children(edit.proposed_children, child_modes, mode_names),
                 copied_from=child_modes.get(edit.copied_from_key_id)
                 if edit.copied_from_key_id is not None
                 else None,
@@ -263,7 +285,7 @@ async def _edit_rows(changeset_id: int, session: SessionDep) -> list[_EditRow]:
 async def _child_modes(rows: list[_EditRow], session: SessionDep) -> dict[int, ProposedChildOut]:
     """Covers proposed children plus fork/copy/base key refs, in one query."""
     key_ids = {
-        key_id for edit, *_ in rows for key_id in _concrete_children(edit.proposed_children)
+        key_id for edit, *_ in rows for key_id in concrete_children(edit.proposed_children)
     } | {edit.copied_from_key_id for edit, *_ in rows if edit.copied_from_key_id is not None}
     key_ids |= {edit.base_key_id for edit, *_ in rows if edit.base_key_id is not None}
     if not key_ids:
@@ -277,6 +299,18 @@ async def _child_modes(rows: list[_EditRow], session: SessionDep) -> dict[int, P
         key_id: ProposedChildOut(key_id=key_id, mode_name=mode_name, version=version, label=label)
         for key_id, mode_name, version, label in rows_.tuples()
     }
+
+
+async def _pending_mode_names(rows: list[_EditRow], session: SessionDep) -> dict[int, str]:
+    mode_ids = {
+        mode_id
+        for edit, *_ in rows
+        for mode_id in pending_children(edit.proposed_children).values()
+    }
+    if not mode_ids:
+        return {}
+    names = await session.execute(select(Mode.id, Mode.name).where(Mode.id.in_(mode_ids)))
+    return dict(names.tuples().all())
 
 
 async def _archival_rows(changeset_id: int, session: SessionDep) -> list[_ArchivalRow]:
@@ -356,7 +390,7 @@ async def blocking_edit_labels(
     """
     if not key_ids and not mode_ids:
         return []
-    children = {edit.id: _concrete_children(edit.proposed_children) for edit, *_ in rows}
+    children = {edit.id: concrete_children(edit.proposed_children) for edit, *_ in rows}
 
     child_modes: dict[int, int] = {}
     if mode_ids and (referenced := set[int]().union(*children.values())):
@@ -404,7 +438,12 @@ async def changeset_out(
     archival_rows = await _archival_rows(changeset.id, session)
     decommission_rows = await _decommission_rows(changeset.id, session)
     return _build_changeset(
-        changeset, rows, await _child_modes(rows, session), archival_rows, decommission_rows
+        changeset,
+        rows,
+        await _child_modes(rows, session),
+        await _pending_mode_names(rows, session),
+        archival_rows,
+        decommission_rows,
     )
 
 
@@ -507,7 +546,7 @@ async def stage_edits(
     # A decommissioned base is fine (that's how it gets fixed); only children are checked.
     check_ids: set[int] = set()
     for edit_in in edits:
-        check_ids |= _concrete_children(edit_in.proposed_children)
+        check_ids |= concrete_children(edit_in.proposed_children)
     await _guard_retired_refs(check_ids, changeset.id, session)
 
     if archived := await archived_labels({base.mode_id for base in bases}, changeset.id, session):
@@ -515,6 +554,11 @@ async def stage_edits(
             status_code=400,
             detail=f"cannot edit archived mode(s): {', '.join(sorted(archived))}",
         )
+
+    stored = [
+        await _stored_children(base.mode_id, edit_in.proposed_children, cern_login, session)
+        for edit_in, base in zip(edits, bases, strict=True)
+    ]
 
     _ = await session.execute(
         delete(StagedEdit).where(
@@ -526,13 +570,9 @@ async def stage_edits(
     base_ids = {base.base_key_id for base in bases if base.base_key_id is not None}
     base_payloads, base_children = await key_ancestry(base_ids, session)
 
-    for edit_in, base in zip(edits, bases, strict=True):
+    for edit_in, base, children in zip(edits, bases, stored, strict=True):
         if _is_noop(
-            base.base_key_id,
-            edit_in.proposed_payload,
-            edit_in.proposed_children,
-            base_payloads,
-            base_children,
+            base.base_key_id, edit_in.proposed_payload, children, base_payloads, base_children
         ):
             continue
         session.add(
@@ -543,7 +583,7 @@ async def stage_edits(
                 copied_from_key_id=base.copied_from_key_id,
                 expected_version=base.expected_version,
                 proposed_payload=edit_in.proposed_payload,
-                proposed_children=edit_in.proposed_children,
+                proposed_children=children,
                 comment=edit_in.comment,
                 validation_status=edit_in.validation_status,
             )
@@ -678,6 +718,65 @@ async def _login_and_source(
     return cern_login, source
 
 
+async def _stored_children(
+    parent_mode_id: int,
+    children: dict[str, int | PendingChild] | None,
+    cern_login: str,
+    session: SessionDep,
+) -> StoredChildren | None:
+    """Rejects aliases or keys off the parent's namespace edges; resolves pending mode names."""
+    if children is None:
+        return None
+    parent_mode = aliased(Mode)
+    edge_rows = await session.execute(
+        select(NamespaceEdge.alias, NamespaceEdge.child_namespace_id)
+        .join(parent_mode, parent_mode.namespace_id == NamespaceEdge.parent_namespace_id)
+        .where(parent_mode.id == parent_mode_id, NamespaceEdge.alias.in_(list(children)))
+    )
+    child_namespaces = dict(edge_rows.tuples().all())
+    key_ids = {child for child in children.values() if isinstance(child, int)}
+    key_namespaces: dict[int, int] = {}
+    if key_ids:
+        key_rows = await session.execute(
+            select(Key.id, Key.namespace_id).where(Key.id.in_(key_ids))
+        )
+        key_namespaces = dict(key_rows.tuples().all())
+    if invalid := sorted(
+        alias
+        for alias, child in children.items()
+        if alias not in child_namespaces
+        or (isinstance(child, int) and key_namespaces.get(child) != child_namespaces[alias])
+    ):
+        raise HTTPException(
+            status_code=400, detail=f"invalid child for alias(es): {', '.join(invalid)}"
+        )
+    pending = {
+        alias: child.mode_name for alias, child in children.items() if not isinstance(child, int)
+    }
+    mode_ids: dict[str, int] = {}
+    if pending:
+        rows = await session.execute(
+            select(NamespaceEdge.alias, Mode.id)
+            .select_from(NamespaceEdge)
+            .join(parent_mode, parent_mode.namespace_id == NamespaceEdge.parent_namespace_id)
+            .join(Mode, Mode.namespace_id == NamespaceEdge.child_namespace_id)
+            .where(
+                parent_mode.id == parent_mode_id,
+                tuple_(NamespaceEdge.alias, Mode.name).in_(list(pending.items())),
+                visible_to(cern_login),
+            )
+        )
+        mode_ids = dict(rows.tuples().all())
+        if missing := sorted(pending.keys() - mode_ids.keys()):
+            raise HTTPException(
+                status_code=400, detail=f"no such mode for alias(es): {', '.join(missing)}"
+            )
+    return {
+        alias: child if isinstance(child, int) else {"mode_id": mode_ids[alias]}
+        for alias, child in children.items()
+    }
+
+
 async def _guard_retired_refs(child_ids: set[int], changeset_id: int, session: SessionDep) -> None:
     """Retired keys may not be pinned as children. Any base or source, retired or not, may seed."""
     if retired := await retired_key_labels(child_ids, changeset_id, session):
@@ -696,7 +795,8 @@ async def fork_mode(body: ForkIn, request: Request, session: SessionDep) -> Chan
 
     changeset = await _get_or_create_open_changeset(cern_login, session)
 
-    await _guard_retired_refs(_concrete_children(body.proposed_children), changeset.id, session)
+    await _guard_retired_refs(concrete_children(body.proposed_children), changeset.id, session)
+    children = await _stored_children(source.mode_id, body.proposed_children, cern_login, session)
 
     mode = Mode(
         namespace_id=source.namespace_id,
@@ -719,7 +819,7 @@ async def fork_mode(body: ForkIn, request: Request, session: SessionDep) -> Chan
             copied_from_key_id=source.id,
             expected_version=1,
             proposed_payload=body.proposed_payload,
-            proposed_children=body.proposed_children,
+            proposed_children=children,
             comment=body.comment,
             validation_status=body.validation_status,
         )
@@ -736,7 +836,9 @@ async def copy_to_mode(body: CopyIn, request: Request, session: SessionDep) -> C
 
     target = await session.scalar(
         select(Mode).where(
-            Mode.namespace_id == source.namespace_id, Mode.name == body.target_mode_name
+            Mode.namespace_id == source.namespace_id,
+            Mode.name == body.target_mode_name,
+            visible_to(cern_login),
         )
     )
     if target is None:
@@ -747,7 +849,8 @@ async def copy_to_mode(body: CopyIn, request: Request, session: SessionDep) -> C
     if await archived_labels({target.id}, changeset.id, session):
         raise HTTPException(status_code=400, detail="target mode is archived")
 
-    await _guard_retired_refs(_concrete_children(body.proposed_children), changeset.id, session)
+    await _guard_retired_refs(concrete_children(body.proposed_children), changeset.id, session)
+    children = await _stored_children(source.mode_id, body.proposed_children, cern_login, session)
 
     _ = await session.execute(
         delete(StagedEdit).where(
@@ -763,7 +866,7 @@ async def copy_to_mode(body: CopyIn, request: Request, session: SessionDep) -> C
             copied_from_key_id=source.id,
             expected_version=tip_version + 1,
             proposed_payload=body.proposed_payload,
-            proposed_children=body.proposed_children,
+            proposed_children=children,
             comment=body.comment,
             validation_status=body.validation_status,
         )
@@ -791,49 +894,20 @@ def _is_noop(
 async def _reset_dangling_children(
     changeset_id: int, session: SessionDep, submitted: dict[int, int | None] | None = None
 ) -> None:
-    """Points `None` children whose namespace has nothing staged back at the base's child."""
-    submitted = submitted or {}
-    submitted_keys: dict[int, int | None] = {}  # namespace -> base key of its submitted edit
-    if submitted:
-        mode_rows = await session.execute(
-            select(Mode.id, Mode.namespace_id).where(Mode.id.in_(submitted))
-        )
-        submitted_keys = {namespace_id: submitted[mode_id] for mode_id, namespace_id in mode_rows}
+    """Points pending children whose mode has nothing staged back at the base's child."""
+    submitted = submitted or {}  # mode -> base key of its submitted edit
     while True:
-        rows = (
-            (
-                await session.execute(
-                    select(StagedEdit, Mode.namespace_id)
-                    .join(Mode, Mode.id == StagedEdit.mode_id)
-                    .where(StagedEdit.changeset_id == changeset_id)
-                )
-            )
-            .tuples()
-            .all()
-        )
-        staged_namespaces = {namespace_id for _, namespace_id in rows}
-        edges = {
-            (parent, alias): child
-            for parent, alias, child in (
-                await session.execute(
-                    select(
-                        NamespaceEdge.parent_namespace_id,
-                        NamespaceEdge.alias,
-                        NamespaceEdge.child_namespace_id,
-                    ).where(NamespaceEdge.parent_namespace_id.in_(staged_namespaces))
-                )
-            ).tuples()
-        }
-        dangling: list[tuple[StagedEdit, dict[str, int | None]]] = []
-        for edit, namespace_id in rows:
+        edits = (
+            await session.scalars(select(StagedEdit).where(StagedEdit.changeset_id == changeset_id))
+        ).all()
+        staged_modes = {edit.mode_id for edit in edits}
+        dangling: list[tuple[StagedEdit, dict[str, int]]] = []
+        for edit in edits:
             kept = edit.mode_id in submitted  # commit reports its other dangling children
-            children = cast("dict[str, int | None]", edit.proposed_children or {})
             targets = {
-                alias: target
-                for alias, key_id in children.items()
-                if key_id is None
-                and (target := edges.get((namespace_id, alias))) not in staged_namespaces
-                and (not kept or target in submitted_keys)
+                alias: mode_id
+                for alias, mode_id in pending_children(edit.proposed_children).items()
+                if mode_id not in staged_modes and (not kept or mode_id in submitted)
             }
             if targets:
                 dangling.append((edit, targets))
@@ -850,9 +924,9 @@ async def _reset_dangling_children(
         for edit, targets in dangling:
             base_id = edit.copied_from_key_id or edit.base_key_id
             base = base_children.get(base_id, {}) if base_id is not None else {}
-            children = cast("dict[str, int | None]", dict(edit.proposed_children))
+            children = dict(cast(StoredChildren, edit.proposed_children))
             for alias, target in targets.items():
-                if (pinned := submitted_keys.get(target)) is not None:  # child dropped as a no-op
+                if (pinned := submitted.get(target)) is not None:  # child dropped as a no-op
                     children[alias] = pinned
                 elif alias in base:
                     children[alias] = base[alias]

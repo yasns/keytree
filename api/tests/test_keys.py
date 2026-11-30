@@ -163,9 +163,9 @@ async def _forked_key(
     subsystem: str,
     namespace: str,
     mode_name: str,
-    payload: str,
+    payload: str | None,
 ) -> None:
-    """Fresh mode on a seeded namespace, committed straight to v1 with `payload`."""
+    """Fresh mode on a seeded namespace, committed straight to v1 with `payload`, or no children."""
     async with session_factory() as session:
         await upsert_app_user({"cern_upn": cern_login, "name": cern_login}, session)
         namespace_id = await session.scalar(
@@ -188,6 +188,7 @@ async def _forked_key(
                 base_key_id=None,
                 expected_version=1,
                 proposed_payload=payload,
+                proposed_children={} if payload is None else None,
                 comment="seed",
                 validation_status="skipped",
             )
@@ -781,14 +782,17 @@ def test_toggle_archival_rejects_a_mode_still_referenced_by_staged_edits(
     async def run() -> tuple[int | None, int | None]:
         child_login = "arch_rev_child"
         child_request = _fake_request(child_login)
-        for mode_name in ("arch_rev_src", "arch_rev_parent"):
+        for namespace, mode_name, payload in (
+            ("l1_menu", "arch_rev_src", "<menu/>"),
+            ("conf", "arch_rev_parent", None),
+        ):
             await _forked_key(
                 session_factory,
                 cern_login=child_login,
                 subsystem="ugt",
-                namespace="l1_menu",
+                namespace=namespace,
                 mode_name=mode_name,
-                payload="<menu/>",
+                payload=payload,
             )
         source_key_id = await _key_id_by_label(session_factory, "ugt/l1_menu/arch_rev_src/v1")
         source_mode_id = await _mode_id(session_factory, "ugt", "l1_menu", "arch_rev_src")
@@ -798,10 +802,10 @@ def test_toggle_archival_rejects_a_mode_still_referenced_by_staged_edits(
                 [
                     StagedEditIn(
                         subsystem_name="ugt",
-                        namespace_name="l1_menu",
+                        namespace_name="conf",
                         mode_name="arch_rev_parent",
                         base_version=1,
-                        proposed_children={"live_child": source_key_id},
+                        proposed_children={"l1_menu": source_key_id},
                         comment="references the mode about to be archived",
                     )
                 ],
@@ -865,27 +869,30 @@ def test_toggle_decommission_rejects_a_key_still_referenced_by_a_staged_edit(
     async def run() -> tuple[int | None, int]:
         login = "decom_rev"
         request = _fake_request(login)
-        for mode_name in ("decom_rev_src", "decom_rev_parent"):
+        for namespace, mode_name, payload in (
+            ("l1_menu", "decom_rev_src", "<menu/>"),
+            ("conf", "decom_rev_parent", None),
+        ):
             await _forked_key(
                 session_factory,
                 cern_login=login,
                 subsystem="ugt",
-                namespace="l1_menu",
+                namespace=namespace,
                 mode_name=mode_name,
-                payload="<menu/>",
+                payload=payload,
             )
         source_key_id = await _key_id_by_label(session_factory, "ugt/l1_menu/decom_rev_src/v1")
-        base_key_id = await _key_id_by_label(session_factory, "ugt/l1_menu/decom_rev_parent/v1")
+        base_key_id = await _key_id_by_label(session_factory, "ugt/conf/decom_rev_parent/v1")
 
         async with session_factory() as session:
             await stage_edits(
                 [
                     StagedEditIn(
                         subsystem_name="ugt",
-                        namespace_name="l1_menu",
+                        namespace_name="conf",
                         mode_name="decom_rev_parent",
                         base_version=1,
-                        proposed_children={"live_child": source_key_id},
+                        proposed_children={"l1_menu": source_key_id},
                         comment="references the key about to be decommissioned",
                     )
                 ],
@@ -922,14 +929,17 @@ def test_staged_unretirement_lets_a_reference_be_staged_again(
             ("relax_decom", "relax_decom_src", "relax_decom_parent", False),
         ):
             request = _fake_request(login)
-            for mode_name in (source_mode, parent_mode):
+            for namespace, mode_name, payload in (
+                ("l1_menu", source_mode, "<menu/>"),
+                ("conf", parent_mode, None),
+            ):
                 await _forked_key(
                     session_factory,
                     cern_login=login,
                     subsystem="ugt",
-                    namespace="l1_menu",
+                    namespace=namespace,
                     mode_name=mode_name,
-                    payload="<menu/>",
+                    payload=payload,
                 )
             source_key_id = await _key_id_by_label(session_factory, f"ugt/l1_menu/{source_mode}/v1")
             source_mode_id = await _mode_id(session_factory, "ugt", "l1_menu", source_mode)
@@ -952,10 +962,10 @@ def test_staged_unretirement_lets_a_reference_be_staged_again(
                     [
                         StagedEditIn(
                             subsystem_name="ugt",
-                            namespace_name="l1_menu",
+                            namespace_name="conf",
                             mode_name=parent_mode,
                             base_version=1,
-                            proposed_children={"revived_child": source_key_id},
+                            proposed_children={"l1_menu": source_key_id},
                             comment="allowed by the staged unretirement",
                         )
                     ],

@@ -589,7 +589,7 @@ export interface components {
             proposed_payload?: string | null;
             /** Proposed Children */
             proposed_children?: {
-                [key: string]: number | null;
+                [key: string]: number | components["schemas"]["PendingChild"];
             } | null;
             /** Comment */
             comment: string;
@@ -621,7 +621,7 @@ export interface components {
             proposed_payload?: string | null;
             /** Proposed Children */
             proposed_children?: {
-                [key: string]: number | null;
+                [key: string]: number | components["schemas"]["PendingChild"];
             } | null;
             /** Comment */
             comment: string;
@@ -772,6 +772,11 @@ export interface components {
             /** Modes */
             modes: components["schemas"]["ModeOut"][];
         };
+        /** PendingChild */
+        PendingChild: {
+            /** Mode Name */
+            mode_name: string;
+        };
         /** ProposedChildOut */
         ProposedChildOut: {
             /** Key Id */
@@ -837,7 +842,7 @@ export interface components {
             proposed_payload?: string | null;
             /** Proposed Children */
             proposed_children?: {
-                [key: string]: number | null;
+                [key: string]: number | components["schemas"]["PendingChild"];
             } | null;
             /** Comment */
             comment: string;
@@ -870,7 +875,7 @@ export interface components {
             proposed_payload: string | null;
             /** Proposed Children */
             proposed_children: {
-                [key: string]: components["schemas"]["ProposedChildOut"] | null;
+                [key: string]: components["schemas"]["ProposedChildOut"] | components["schemas"]["PendingChild"];
             } | null;
             copied_from: components["schemas"]["ProposedChildOut"] | null;
             based_on: components["schemas"]["ProposedChildOut"] | null;

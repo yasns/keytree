@@ -30,8 +30,11 @@ from app.routers.commit import (
     _rebased_edits,
     commit_changeset,
 )
+from app.routers.namespaces import get_namespace
 from app.routers.staging import (
+    CopyIn,
     ForkIn,
+    PendingChild,
     ProposedChildOut,
     StagedArchivalOut,
     StagedDecommissionOut,
@@ -39,6 +42,7 @@ from app.routers.staging import (
     _build_changeset,
     _get_or_create_open_changeset,
     _resolve_bases,
+    copy_to_mode,
     discard_edit,
     fork_mode,
     open_changeset,
@@ -76,7 +80,7 @@ def test_build_changeset_assembles_edits_and_ripple():
         base_key_id=6,
         expected_version=2,
         proposed_payload=None,
-        proposed_children={"clock_source": None, "other_child": 9},
+        proposed_children={"clock_source": {"mode_id": 118}, "other_child": 9},
         comment="point at the new clock source",
         validation_status="skipped",
     )
@@ -100,6 +104,7 @@ def test_build_changeset_assembles_edits_and_ripple():
                 key_id=9, mode_name="special", version=5, label="cms_run/conf/special/v5"
             )
         },
+        {118: "default"},
         archival_rows,
         decommission_rows,
     )
@@ -138,7 +143,7 @@ def test_build_changeset_assembles_edits_and_ripple():
 
     assert bundle_edit.base_version == 1
     assert bundle_edit.proposed_children is not None
-    assert bundle_edit.proposed_children["clock_source"] is None
+    assert bundle_edit.proposed_children["clock_source"] == PendingChild(mode_name="default")
     assert bundle_edit.proposed_children["other_child"] == ProposedChildOut(
         key_id=9, mode_name="special", version=5, label="cms_run/conf/special/v5"
     )
@@ -161,7 +166,7 @@ def test_build_changeset_handles_a_fork_with_no_base_key():
 
     rows = [(fork_edit, "cms_run", "clock_source", "collisions2026", None, "external")]
 
-    out = _build_changeset(changeset, rows, {}, [], [])
+    out = _build_changeset(changeset, rows, {}, {}, [], [])
 
     assert out.edits[0].base_version is None
     assert out.edits[0].expected_version == 1
@@ -191,6 +196,7 @@ def test_build_changeset_reports_the_fork_source():
                 key_id=42, mode_name="default", version=3, label="cms_run/clock_source/default/v3"
             )
         },
+        {},
         [],
         [],
     )
@@ -423,7 +429,7 @@ async def _committed_chain(
         changeset = Changeset(created_by=cern_login)
         session.add_all([*modes, changeset])
         await session.flush()
-        for mode, alias in zip(modes, aliases, strict=True):
+        for mode, child_mode, alias in zip(modes, [*modes[1:], None], aliases, strict=True):
             session.add(
                 StagedEdit(
                     changeset_id=changeset.id,
@@ -431,7 +437,9 @@ async def _committed_chain(
                     base_key_id=None,
                     expected_version=1,
                     proposed_payload="v1" if alias is None else None,
-                    proposed_children=None if alias is None else {alias: None},
+                    proposed_children=None
+                    if alias is None or child_mode is None
+                    else {alias: {"mode_id": child_mode.id}},
                     comment="seed",
                     validation_status="skipped",
                 )
@@ -462,7 +470,7 @@ def _edit_in(
     level: _Level,
     cern_login: str,
     proposed_payload: str | None = None,
-    proposed_children: dict[str, int | None] | None = None,
+    proposed_children: dict[str, int | PendingChild] | None = None,
 ) -> StagedEditIn:
     return StagedEditIn(
         subsystem_name=level.subsystem,
@@ -493,7 +501,14 @@ async def _stage_child_and_take_it(
         await stage_edits(
             [
                 _edit_in(leaf, cern_login, proposed_payload="v2"),
-                *(_edit_in(p, cern_login, proposed_children={p.alias: None}) for p in parents),
+                *(
+                    _edit_in(
+                        p,
+                        cern_login,
+                        proposed_children={p.alias: PendingChild(mode_name=cern_login)},
+                    )
+                    for p in parents
+                ),
             ],
             _superuser_request(cern_login),
             session,
@@ -534,7 +549,11 @@ def test_a_parent_taking_a_child_dropped_in_the_same_request_is_reset(
             await stage_edits(
                 [
                     _edit_in(leaf, cern_login, proposed_payload="v1"),
-                    _edit_in(parent, cern_login, proposed_children={parent.alias: None}),
+                    _edit_in(
+                        parent,
+                        cern_login,
+                        proposed_children={parent.alias: PendingChild(mode_name=cern_login)},
+                    ),
                 ],
                 _superuser_request(cern_login),
                 session,
@@ -564,7 +583,11 @@ def test_a_parent_taking_a_dropped_child_pins_the_childs_base(
                     _edit_in(leaf, cern_login, proposed_payload="v2").model_copy(
                         update={"base_version": 2}
                     ),
-                    _edit_in(parent, cern_login, proposed_children={parent.alias: None}),
+                    _edit_in(
+                        parent,
+                        cern_login,
+                        proposed_children={parent.alias: PendingChild(mode_name=cern_login)},
+                    ),
                 ],
                 request,
                 session,
@@ -598,23 +621,200 @@ def test_discarding_a_child_edit_cascades_through_dropped_parents(
 
 
 @pytest.mark.db
-def test_stage_edits_keeps_a_submitted_none_with_nothing_staged_below(
+def test_discarding_a_child_edit_resets_its_parent_despite_another_staged_mode(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "dangler_sibling"
+
+    async def run() -> tuple[set[int], int]:
+        chain = await _committed_chain(session_factory, cern_login, 2)
+        child = chain[-1]
+        child_edit_id = await _stage_child_and_take_it(session_factory, cern_login, chain)
+        async with session_factory() as session:
+            namespace_id = await session.scalar(
+                select(Mode.namespace_id).where(Mode.id == child.mode_id)
+            )
+            assert namespace_id is not None
+            sibling = Mode(
+                namespace_id=namespace_id,
+                name=f"{cern_login}_b",
+                description="d",
+                created_by=cern_login,
+            )
+            session.add(sibling)
+            await session.flush()
+            session.add(
+                StagedEdit(
+                    changeset_id=(await _open_edits(session, cern_login))[
+                        child.mode_id
+                    ].changeset_id,
+                    mode_id=sibling.id,
+                    base_key_id=None,
+                    copied_from_key_id=child.key_id,
+                    expected_version=1,
+                    proposed_payload="b",
+                    comment="sibling",
+                    validation_status="skipped",
+                )
+            )
+            await session.commit()
+            sibling_id = sibling.id
+        async with session_factory() as session:
+            await discard_edit(child_edit_id, _superuser_request(cern_login), session)
+        async with session_factory() as session:
+            return set(await _open_edits(session, cern_login)), sibling_id
+
+    staged_modes, sibling_id = asyncio.run(run())
+    assert staged_modes == {sibling_id}
+
+
+@pytest.mark.db
+def test_stage_edits_rejects_a_pending_child_on_an_unknown_mode(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "pending_unknown_mode"
+
+    async def run() -> tuple[int, dict[int, StagedEdit]]:
+        parent, _ = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            with pytest.raises(HTTPException) as exc_info:
+                await stage_edits(
+                    [
+                        _edit_in(
+                            parent,
+                            cern_login,
+                            proposed_children={
+                                parent.alias: PendingChild(mode_name="no_such_mode")
+                            },
+                        )
+                    ],
+                    _superuser_request(cern_login),
+                    session,
+                )
+        async with session_factory() as session:
+            return exc_info.value.status_code, await _open_edits(session, cern_login)
+
+    status, edits = asyncio.run(run())
+    assert status == 400
+    assert edits == {}
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("wrong", ["alias", "namespace"])
+def test_stage_edits_rejects_a_concrete_child_off_the_namespace_edges(
+    session_factory: async_sessionmaker[AsyncSession], wrong: str
+):
+    cern_login = f"concrete_wrong_{wrong}"
+
+    async def run() -> tuple[int, dict[int, StagedEdit]]:
+        parent, child = await _committed_chain(session_factory, cern_login, 2)
+        assert parent.alias is not None
+        children = (
+            {"no_such_alias": child.key_id} if wrong == "alias" else {parent.alias: parent.key_id}
+        )
+        async with session_factory() as session:
+            with pytest.raises(HTTPException) as exc_info:
+                await stage_edits(
+                    [_edit_in(parent, cern_login, proposed_children=children)],
+                    _superuser_request(cern_login),
+                    session,
+                )
+        async with session_factory() as session:
+            return exc_info.value.status_code, await _open_edits(session, cern_login)
+
+    status, edits = asyncio.run(run())
+    assert status == 400
+    assert edits == {}
+
+
+@pytest.mark.db
+def test_an_uncommitted_fork_is_hidden_from_other_users(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    cern_login = "hidden_fork"
+    other_login = f"{cern_login}_other"
+    fork_name = f"{cern_login}_fork"
+
+    async def run() -> tuple[bool, bool, int, int]:
+        parent, leaf = await _committed_chain(session_factory, cern_login, 2)
+        async with session_factory() as session:
+            namespace_id = await session.scalar(
+                select(Mode.namespace_id).where(Mode.id == leaf.mode_id)
+            )
+            assert namespace_id is not None
+            fork = Mode(
+                namespace_id=namespace_id, name=fork_name, description="d", created_by=cern_login
+            )
+            session.add(fork)
+            await session.commit()
+
+        async def mode_names(login: str) -> set[str]:
+            async with session_factory() as session:
+                detail = await get_namespace(namespace_id, _fake_request(login), session)
+                return {mode.name for mode in detail.modes}
+
+        owner_sees = fork_name in await mode_names(cern_login)
+        other_sees = fork_name in await mode_names(other_login)
+
+        async with session_factory() as session:
+            with pytest.raises(HTTPException) as pending_error:
+                await stage_edits(
+                    [
+                        _edit_in(
+                            parent,
+                            cern_login,
+                            proposed_children={parent.alias: PendingChild(mode_name=fork_name)},
+                        )
+                    ],
+                    _superuser_request(other_login),
+                    session,
+                )
+        async with session_factory() as session:
+            with pytest.raises(HTTPException) as copy_error:
+                await copy_to_mode(
+                    CopyIn(
+                        **_edit_in(leaf, cern_login, proposed_payload="x").model_dump(),
+                        target_mode_name=fork_name,
+                    ),
+                    _superuser_request(other_login),
+                    session,
+                )
+        return (
+            owner_sees,
+            other_sees,
+            pending_error.value.status_code,
+            copy_error.value.status_code,
+        )
+
+    assert asyncio.run(run()) == (True, False, 400, 404)
+
+
+@pytest.mark.db
+def test_stage_edits_keeps_a_submitted_pending_child_with_nothing_staged(
     session_factory: async_sessionmaker[AsyncSession],
 ):
     cern_login = "dangler_submitted"
 
-    async def run() -> tuple[str | None, dict[int, StagedEdit]]:
-        parent, _ = await _committed_chain(session_factory, cern_login, 2)
+    async def run() -> tuple[str | None, int, dict[int, StagedEdit]]:
+        parent, child = await _committed_chain(session_factory, cern_login, 2)
         async with session_factory() as session:
             await stage_edits(
-                [_edit_in(parent, cern_login, proposed_children={parent.alias: None})],
+                [
+                    _edit_in(
+                        parent,
+                        cern_login,
+                        proposed_children={parent.alias: PendingChild(mode_name=cern_login)},
+                    )
+                ],
                 _superuser_request(cern_login),
                 session,
             )
-            return parent.alias, await _open_edits(session, cern_login)
+            return parent.alias, child.mode_id, await _open_edits(session, cern_login)
 
-    alias, edits = asyncio.run(run())
-    assert [edit.proposed_children for edit in edits.values()] == [{alias: None}]
+    alias, child_mode_id, edits = asyncio.run(run())
+    assert [edit.proposed_children for edit in edits.values()] == [
+        {alias: {"mode_id": child_mode_id}}
+    ]
 
 
 async def _staged_fork_taking_the_child(
@@ -645,7 +845,7 @@ async def _staged_fork_taking_the_child(
             base_key_id=base_key_id,
             copied_from_key_id=parent.key_id,
             expected_version=1,
-            proposed_children={parent.alias: None},
+            proposed_children={parent.alias: {"mode_id": child.mode_id}},
             comment="fork",
             validation_status="passed",
         )
@@ -919,7 +1119,7 @@ def test_rebased_edits_move_the_base_and_keep_the_proposal():
     assert rebased[0].comment == "point at the new clock"
 
 
-def test_build_key_children_resolves_none_to_same_changeset_key():
+def test_build_key_children_resolves_pending_to_same_changeset_key():
     parent_key = Key(id=100, mode_id=1, namespace_id=11, version=2, label="cms_run/conf/default/v2")
     child_key = Key(id=101, mode_id=2, namespace_id=20, version=1, label="cms_run/clock/default/v1")
 
@@ -928,16 +1128,11 @@ def test_build_key_children_resolves_none_to_same_changeset_key():
         changeset_id=7,
         mode_id=1,
         base_key_id=5,
-        proposed_children={"clock_source": None, "other_child": 9},
+        proposed_children={"clock_source": {"mode_id": 2}, "other_child": 9},
     )
     rows = [_CommitRow(edit, "cms_run", "conf", "default", None, 11, 1, 1, None)]
 
-    children = _build_key_children(
-        rows,
-        keys=[parent_key, child_key],
-        child_namespace_of={(11, "clock_source"): 20},
-        namespace_of_key={9: 30},
-    )
+    children = _build_key_children(rows, keys=[parent_key, child_key], namespace_of_key={9: 30})
 
     by_alias = {c.alias: c for c in children}
     assert by_alias["clock_source"].child_key_id == 101
@@ -947,42 +1142,41 @@ def test_build_key_children_resolves_none_to_same_changeset_key():
     assert all(c.parent_key_id == 100 and c.parent_namespace_id == 11 for c in children)
 
 
-def test_build_key_children_raises_when_none_has_no_target():
+def test_build_key_children_raises_when_pending_mode_has_no_key():
+    """Another mode of the same namespace being staged doesn't stand in for the named one."""
     parent_key = Key(id=100, mode_id=1, namespace_id=11, version=2, label="cms_run/conf/default/v2")
+    other_mode_key = Key(id=102, mode_id=3, namespace_id=20, version=1, label="cms_run/clock/b/v1")
     edit = StagedEdit(
-        id=1, changeset_id=7, mode_id=1, base_key_id=5, proposed_children={"clock_source": None}
+        id=1,
+        changeset_id=7,
+        mode_id=1,
+        base_key_id=5,
+        proposed_children={"clock_source": {"mode_id": 2}},
     )
     rows = [_CommitRow(edit, "cms_run", "conf", "default", None, 11, 1, 1, None)]
 
     with pytest.raises(HTTPException) as exc_info:
-        _ = _build_key_children(
-            rows,
-            keys=[parent_key],
-            child_namespace_of={},
-            namespace_of_key={},
-        )
+        _ = _build_key_children(rows, keys=[parent_key, other_mode_key], namespace_of_key={})
 
     assert exc_info.value.status_code == 400
 
 
-def test_build_key_children_raises_when_none_matches_two_staged_modes():
+def test_build_key_children_picks_the_named_mode_among_two_staged():
     parent_key = Key(id=100, mode_id=1, namespace_id=11, version=2, label="cms_run/conf/default/v2")
     child_a = Key(id=101, mode_id=2, namespace_id=20, version=1, label="cms_run/clock/a/v1")
     child_b = Key(id=102, mode_id=3, namespace_id=20, version=1, label="cms_run/clock/b/v1")
     edit = StagedEdit(
-        id=1, changeset_id=7, mode_id=1, base_key_id=5, proposed_children={"clock_source": None}
+        id=1,
+        changeset_id=7,
+        mode_id=1,
+        base_key_id=5,
+        proposed_children={"clock_source": {"mode_id": 3}},
     )
     rows = [_CommitRow(edit, "cms_run", "conf", "default", None, 11, 1, 1, None)]
 
-    with pytest.raises(HTTPException) as exc_info:
-        _ = _build_key_children(
-            rows,
-            keys=[parent_key, child_a, child_b],
-            child_namespace_of={(11, "clock_source"): 20},
-            namespace_of_key={},
-        )
+    [child] = _build_key_children(rows, keys=[parent_key, child_a, child_b], namespace_of_key={})
 
-    assert exc_info.value.status_code == 400
+    assert child.child_key_id == 102
 
 
 def test_build_key_children_keys_parent_by_mode_not_namespace():
@@ -1003,12 +1197,7 @@ def test_build_key_children_keys_parent_by_mode_not_namespace():
         _CommitRow(algo_edit, "cms_run", "conf", "algo", None, 11, 3, 3, None),
     ]
 
-    children = _build_key_children(
-        rows,
-        keys=[default_key, algo_key],
-        child_namespace_of={},
-        namespace_of_key={9: 30},
-    )
+    children = _build_key_children(rows, keys=[default_key, algo_key], namespace_of_key={9: 30})
 
     by_alias = {c.alias: c for c in children}
     assert by_alias["a"].parent_key_id == 100
@@ -1023,12 +1212,7 @@ def test_build_key_children_raises_on_unknown_concrete_key_id():
     rows = [_CommitRow(edit, "cms_run", "conf", "default", None, 11, 1, 1, None)]
 
     with pytest.raises(HTTPException) as exc_info:
-        _ = _build_key_children(
-            rows,
-            keys=[parent_key],
-            child_namespace_of={},
-            namespace_of_key={},
-        )
+        _ = _build_key_children(rows, keys=[parent_key], namespace_of_key={})
 
     assert exc_info.value.status_code == 400
 

@@ -139,17 +139,22 @@ export const useChangesStore = defineStore('changes', () => {
     child: KeyChildMetaOut,
   ): KeyChildMetaOut {
     const proposed = staged?.proposed_children?.[child.alias]
+    // no key id: this changeset produces the target on the named mode
+    const sibling =
+      proposed && !('key_id' in proposed)
+        ? stagedForMode(child.subsystem_name, child.namespace_name, proposed.mode_name)
+        : undefined
     if (child.category === 'external') {
-      if (proposed === undefined || proposed?.key_id === child.id) return child
-      const sibling = stagedForNamespace(child.subsystem_name, child.namespace_name)
-      return { ...child, payload: sibling?.proposed_payload ?? null }
+      if (proposed === undefined) return child
+      if (!('key_id' in proposed)) return { ...child, payload: sibling?.proposed_payload ?? null }
+      if (proposed.key_id === child.id) return child
+      const other = stagedForNamespace(child.subsystem_name, child.namespace_name)
+      return { ...child, payload: other?.proposed_payload ?? null }
     }
     if (!staged?.proposed_children) return child
     // absent from the map: cleared while staging
     if (proposed === undefined) return { ...child, id: null, mode_name: null, version: null }
-    if (proposed === null) {
-      // null: this changeset produces the target itself
-      const sibling = stagedForNamespace(child.subsystem_name, child.namespace_name)
+    if (!('key_id' in proposed)) {
       return sibling
         ? { ...child, id: null, mode_name: sibling.mode_name, version: sibling.expected_version }
         : { ...child, id: null, mode_name: null, version: null }

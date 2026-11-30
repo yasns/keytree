@@ -32,21 +32,13 @@ def test_payload_counts_is_empty_with_no_ancestor():
 def test_bundle_counts_counts_retargeted_added_and_removed_aliases():
     ancestor = {"a": 1, "b": 2, "c": 3}
     proposed = {"a": 1, "b": 9, "d": 4}  # b retargeted, c removed, d added
-    assert bundle_counts(ancestor, proposed, self_key_id=99) == (
+    assert bundle_counts(ancestor, proposed) == (
         '<span style="color: #2e7d32;">+2</span> <span style="color: #c62828;">-2</span>'
     )
 
 
-def test_bundle_counts_none_sentinel_resolves_to_self_and_does_not_count_as_modified():
-    ancestor = {"a": 42}
-    proposed = {"a": None}  # this commit fills it with its own key, which already is 42
-    assert bundle_counts(ancestor, proposed, self_key_id=42) == (
-        '<span style="color: #2e7d32;">+0</span> <span style="color: #c62828;">-0</span>'
-    )
-
-
 def test_bundle_counts_is_empty_with_no_ancestor():
-    assert bundle_counts(None, {"a": 1}, self_key_id=99) == ""
+    assert bundle_counts(None, {"a": 1}) == ""
 
 
 def test_edit_entry_strikes_the_base_version():

@@ -173,6 +173,7 @@ type KeyOut = components['schemas']['KeyOut']
 type KeyChildMetaOut = components['schemas']['KeyChildMetaOut']
 type ModeOut = components['schemas']['ModeOut']
 type StagedEditIn = components['schemas']['StagedEditIn']
+type ProposedChildren = NonNullable<StagedEditIn['proposed_children']>
 
 const props = defineProps<{
   subsystem: string
@@ -384,7 +385,6 @@ async function onModeSelect(child: KeyChildMetaOut, value: string) {
 
 async function selectKeyVersion(child: KeyChildMetaOut, modeName: string, tip: Upgrade) {
   if (tip.staged) {
-    // no key yet: null tells the commit to fill it in
     childChoice.set(child.alias, { keyId: null, mode: modeName, version: tip.version })
     return
   }
@@ -486,10 +486,10 @@ useDirtySource(dirty, props.depth)
 /** External payload edits, plus this key's own alias -> child map. */
 function buildEdits(comment: string): {
   childEdits: StagedEditIn[]
-  proposedChildren: Record<string, number | null>
+  proposedChildren: ProposedChildren
 } {
   const childEdits: StagedEditIn[] = []
-  const proposedChildren: Record<string, number | null> = {}
+  const proposedChildren: ProposedChildren = {}
 
   for (const child of children.value ?? []) {
     if (child.category === 'external') {
@@ -497,10 +497,9 @@ function buildEdits(comment: string): {
       if (!locator) continue
       const value = externalChoice.get(child.alias) ?? ''
       const changed = value !== (child.payload ?? '')
-      if (changed) proposedChildren[child.alias] = null
+      if (changed) proposedChildren[child.alias] = { mode_name: locator.mode }
       else if (child.id !== null) proposedChildren[child.alias] = child.id
       // else if empty and untouched: left out so it stays empty
-      // null would mean "this changeset fills it"
       if (changed) {
         childEdits.push({
           subsystem_name: locator.subsystem,
@@ -516,14 +515,14 @@ function buildEdits(comment: string): {
       const choice = childChoice.get(child.alias)
       // cleared rows stay out of the map so no child row on commit
       if (!choice?.mode) continue
-      proposedChildren[child.alias] = choice.keyId
+      proposedChildren[child.alias] = choice.keyId ?? { mode_name: choice.mode }
     }
   }
 
   return { childEdits, proposedChildren }
 }
 
-function baseEdit(comment: string, proposedChildren: Record<string, number | null>) {
+function baseEdit(comment: string, proposedChildren: ProposedChildren) {
   return {
     subsystem_name: props.subsystem,
     namespace_name: props.name,

@@ -1,4 +1,3 @@
-from collections import Counter
 from datetime import UTC, datetime
 from typing import NamedTuple, cast
 
@@ -18,7 +17,6 @@ from app.db.models import (
     KeyChild,
     Mode,
     Namespace,
-    NamespaceEdge,
     Role,
     RoleSubsystem,
     StagedArchival,
@@ -39,7 +37,9 @@ from app.notify import (
 from app.routers.keys import key_ancestry
 from app.routers.staging import (
     ChangesetOut,
+    StoredChildren,
     changeset_out,
+    concrete_children,
     effective_flag,
     join_mode_names,
     open_changeset,
@@ -120,53 +120,39 @@ def _build_keys(rows: list[_CommitRow], changeset: Changeset) -> list[Key]:
 
 
 def _build_key_children(
-    rows: list[_CommitRow],
-    keys: list[Key],
-    child_namespace_of: dict[tuple[int, str], int],
-    namespace_of_key: dict[int, int],
+    rows: list[_CommitRow], keys: list[Key], namespace_of_key: dict[int, int]
 ) -> list[KeyChild]:
-    """None means the key this changeset produces; alias absent from map means cleared."""
+    """A pending child gets the key this commit creates on its mode; an absent alias is cleared."""
     by_mode = {key.mode_id: key for key in keys}
-    by_namespace = {key.namespace_id: key for key in keys}
-    keys_per_namespace = Counter(key.namespace_id for key in keys)
     children: list[KeyChild] = []
     for row in rows:
         if row.edit.proposed_children is None:
             continue
         parent_key = by_mode[row.edit.mode_id]
-        for alias, key_id in cast("dict[str, int | None]", row.edit.proposed_children).items():
-            if key_id is None:
-                child_namespace_id = child_namespace_of.get((row.namespace_id, alias))
-                child_key = (
-                    by_namespace.get(child_namespace_id) if child_namespace_id is not None else None
-                )
+        for alias, child in cast(StoredChildren, row.edit.proposed_children).items():
+            if isinstance(child, int):
+                child_namespace_id = namespace_of_key.get(child)
+                if child_namespace_id is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"no key {child} for '{alias}' on {parent_key.label}",
+                    )
+                child_key_id = child
+            else:
+                child_key = by_mode.get(child["mode_id"])
                 if child_key is None:
                     raise HTTPException(
                         status_code=400,
                         detail=f"no key to fill '{alias}' on {parent_key.label}",
                     )
-                if keys_per_namespace[child_namespace_id] > 1:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"ambiguous '{alias}' on {parent_key.label}: several of its "
-                        "modes are staged, commit them separately",
-                    )
-                child_key_id, resolved_child_namespace_id = child_key.id, child_namespace_id
-            else:
-                resolved_child_namespace_id = namespace_of_key.get(key_id)
-                if resolved_child_namespace_id is None:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"no key {key_id} for '{alias}' on {parent_key.label}",
-                    )
-                child_key_id = key_id
+                child_key_id, child_namespace_id = child_key.id, child_key.namespace_id
             children.append(
                 KeyChild(
                     parent_key_id=parent_key.id,
                     alias=alias,
                     child_key_id=child_key_id,
                     parent_namespace_id=row.namespace_id,
-                    child_namespace_id=resolved_child_namespace_id,
+                    child_namespace_id=child_namespace_id,
                 )
             )
     return children
@@ -264,8 +250,11 @@ async def _notification_entries(
         if row.edit.proposed_payload is not None:
             counts = payload_counts(ancestor_payloads.get(ancestor_id), row.edit.proposed_payload)
         else:
-            proposed_children = cast("dict[str, int | None]", row.edit.proposed_children or {})
-            counts = bundle_counts(ancestor_children.get(ancestor_id), proposed_children, key.id)
+            proposed_children = {
+                alias: child if isinstance(child, int) else keys_by_mode[child["mode_id"]].id
+                for alias, child in cast(StoredChildren, row.edit.proposed_children or {}).items()
+            }
+            counts = bundle_counts(ancestor_children.get(ancestor_id), proposed_children)
         entries.setdefault(row.subsystem_name, []).append(
             edit_entry(
                 row.subsystem_name,
@@ -354,7 +343,7 @@ async def _commit_rows(changeset_id: int, session: SessionDep) -> list[_CommitRo
 
 async def _guard_retired(rows: list[_CommitRow], changeset_id: int, session: SessionDep) -> None:
     """Defence in depth: re-check retirement that may have landed since these edits were staged."""
-    _, concrete_ids = _proposed_child_refs(rows)
+    concrete_ids = _concrete_child_ids(rows)
     retired_keys = await retired_key_labels(concrete_ids, changeset_id, session)
     retired_modes = [
         f"{row.subsystem_name}/{row.namespace_name}/{row.mode_name}"
@@ -371,18 +360,8 @@ async def _guard_retired(rows: list[_CommitRow], changeset_id: int, session: Ses
     raise HTTPException(status_code=409, detail="; ".join(parts))
 
 
-def _proposed_child_refs(rows: list[_CommitRow]) -> tuple[set[tuple[int, str]], set[int]]:
-    """(namespace_id, alias) pairs needing a NamespaceEdge lookup, and key ids needing one."""
-    none_aliases: set[tuple[int, str]] = set()
-    concrete_ids: set[int] = set()
-    for row in rows:
-        children = cast("dict[str, int | None]", row.edit.proposed_children or {})
-        for alias, key_id in children.items():
-            if key_id is None:
-                none_aliases.add((row.namespace_id, alias))
-            else:
-                concrete_ids.add(key_id)
-    return none_aliases, concrete_ids
+def _concrete_child_ids(rows: list[_CommitRow]) -> set[int]:
+    return {key_id for row in rows for key_id in concrete_children(row.edit.proposed_children)}
 
 
 def _rebased_edits(
@@ -480,7 +459,7 @@ async def commit_changeset(
     if conflicts := _conflicts(rows):
         raise HTTPException(status_code=409, detail=[c.model_dump() for c in conflicts])
 
-    none_aliases, concrete_ids = _proposed_child_refs(rows)
+    concrete_ids = _concrete_child_ids(rows)
 
     await _guard_retired(rows, changeset.id, session)
 
@@ -493,19 +472,6 @@ async def commit_changeset(
             status_code=409, detail="a version was committed concurrently, retry"
         ) from e
 
-    child_namespace_of: dict[tuple[int, str], int] = {}
-    if none_aliases:
-        edge_rows = await session.execute(
-            select(
-                NamespaceEdge.parent_namespace_id,
-                NamespaceEdge.alias,
-                NamespaceEdge.child_namespace_id,
-            ).where(
-                tuple_(NamespaceEdge.parent_namespace_id, NamespaceEdge.alias).in_(none_aliases)
-            )
-        )
-        child_namespace_of = {(p, a): c for p, a, c in edge_rows.tuples()}
-
     namespace_of_key: dict[int, int] = {}
     if concrete_ids:
         id_rows = await session.execute(
@@ -513,7 +479,7 @@ async def commit_changeset(
         )
         namespace_of_key = dict(id_rows.tuples().all())
 
-    session.add_all(_build_key_children(rows, keys, child_namespace_of, namespace_of_key))
+    session.add_all(_build_key_children(rows, keys, namespace_of_key))
 
     if archivals:
         _archive_modes(archivals, archival_modes, cern_login)

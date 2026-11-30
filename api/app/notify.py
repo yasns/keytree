@@ -44,25 +44,18 @@ def payload_counts(ancestor: str | None, proposed: str) -> str:
     return _counts_html(added, removed)
 
 
-def bundle_counts(
-    ancestor: dict[str, int] | None,
-    proposed: dict[str, int | None],
-    self_key_id: int,
-) -> str:
+def bundle_counts(ancestor: dict[str, int] | None, proposed: dict[str, int]) -> str:
     """'+added -removed' aliases vs the ancestor. A retarget counts as both."""
     if ancestor is None:
         return ""
-    resolved = {
-        alias: (self_key_id if target is None else target) for alias, target in proposed.items()
-    }
-    aliases = ancestor.keys() | resolved.keys()
+    aliases = ancestor.keys() | proposed.keys()
     removed = added = 0
     for alias in aliases:
-        old, new = ancestor.get(alias), resolved.get(alias)
+        old, new = ancestor.get(alias), proposed.get(alias)
         if old == new:
             continue
         removed += alias in ancestor
-        added += alias in resolved
+        added += alias in proposed
     return _counts_html(added, removed)
 
 

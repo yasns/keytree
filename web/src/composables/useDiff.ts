@@ -191,7 +191,7 @@ export function diffAgainstAncestor(
     ? Object.fromEntries(
         Object.entries(edit.proposed_children).map(([alias, child]) => [
           alias,
-          child?.key_id ?? null,
+          'key_id' in child ? child.key_id : null,
         ]),
       )
     : null

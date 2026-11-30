@@ -1,13 +1,19 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.orm import aliased, load_only
 from tsgauth.fastapi import JWTBearerClaims
 
 from app.db.base import SessionDep
 from app.db.models import AppUser, Key, Mode, Namespace, Subsystem
+
+
+def visible_to(cern_login: str) -> ColumnElement[bool]:
+    """A mode with no key yet is an uncommitted fork, private to its creator."""
+    return select(Key.id).where(Key.mode_id == Mode.id).exists() | (Mode.created_by == cern_login)
+
 
 router = APIRouter(
     prefix="/namespaces",
@@ -96,7 +102,7 @@ def _build_namespace_detail(
 
 
 async def _namespace_detail_or_404(
-    namespace: Namespace | None, session: SessionDep
+    namespace: Namespace | None, cern_login: str, session: SessionDep
 ) -> NamespaceOut:
     if namespace is None:
         raise HTTPException(status_code=404, detail="namespace not found")
@@ -114,7 +120,7 @@ async def _namespace_detail_or_404(
             .select_from(Mode)
             .outerjoin(creator, creator.cern_login == Mode.created_by)
             .outerjoin(archiver, archiver.cern_login == Mode.archived_by)
-            .where(Mode.namespace_id == namespace.id)
+            .where(Mode.namespace_id == namespace.id, visible_to(cern_login))
         )
     ).all()
     modes = [row[0] for row in mode_rows]
@@ -135,7 +141,7 @@ async def _namespace_detail_or_404(
 
 @router.get("/by-path/{subsystem_name}/{namespace_name}")
 async def get_namespace_by_path(
-    subsystem_name: str, namespace_name: str, session: SessionDep
+    subsystem_name: str, namespace_name: str, request: Request, session: SessionDep
 ) -> NamespaceOut:
     """Fetches a namespace by (subsystem, name)."""
     namespace = await session.scalar(
@@ -143,11 +149,11 @@ async def get_namespace_by_path(
         .join(Subsystem, Subsystem.id == Namespace.subsystem_id)
         .where(Subsystem.name == subsystem_name, Namespace.name == namespace_name)
     )
-    return await _namespace_detail_or_404(namespace, session)
+    return await _namespace_detail_or_404(namespace, request.state.claims["cern_upn"], session)
 
 
 @router.get("/{namespace_id}")
-async def get_namespace(namespace_id: int, session: SessionDep) -> NamespaceOut:
+async def get_namespace(namespace_id: int, request: Request, session: SessionDep) -> NamespaceOut:
     """Fetches a single namespace by numeric id."""
     namespace = await session.get(Namespace, namespace_id)
-    return await _namespace_detail_or_404(namespace, session)
+    return await _namespace_detail_or_404(namespace, request.state.claims["cern_upn"], session)
